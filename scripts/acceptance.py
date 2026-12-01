@@ -3,10 +3,12 @@
 
 import argparse
 from contextlib import contextmanager
+from datetime import datetime
 import hashlib
 import http.cookiejar
 import json
 import os
+import platform
 from pathlib import Path
 import random
 import signal
@@ -364,7 +366,7 @@ def benchmark(binary, web, directory, repeats):
     for trial in range(repeats):
         # Alternate order so either policy can benefit from a warmed-up host.
         policies = ("fifo", "priority") if trial % 2 else ("priority", "fifo")
-        for policy in policies:
+        for position, policy in enumerate(policies, start=1):
             disk = directory / f"{policy}-{trial}.img"
             with server(binary, web, disk, 0, policy) as (port, _):
                 admin, alice, bob = (Client(port) for _ in range(3))
@@ -380,17 +382,21 @@ def benchmark(binary, web, directory, repeats):
                 first_after = next(event for event in state["events"]
                                    if event["type"] == "dispatch" and event["seq"] > submitted["seq"])
                 expected = urgent if policy == "priority" else ordinary
-                check(first_after["job"] == expected, f"Dispatch order did not match policy {policy}")
+                candidates = first_after["queue_before"]
+                check(first_after["job"] == expected and candidates["high"] > 0 and candidates["normal"] > 0,
+                      f"First dispatch did not choose policy {policy} from two nonempty queues")
                 started = matched_event(state, "dispatch", urgent)
                 ended = matched_event(state, "job_done", urgent)
                 beginning = matched_event(state, "submitted", ordinary)
                 ordinary_end = matched_event(state, "job_done", ordinary)["time"]
                 end = max(ended["time"], ordinary_end)
-                result = {"trial": trial + 1, "high_dispatch_wait_ms": started["time"] - submitted["time"],
+                result = {"trial": trial + 1, "run_order_in_pair": position,
+                          "high_dispatch_wait_ms": started["time"] - submitted["time"],
                           "high_turnaround_ms": ended["time"] - submitted["time"],
                           "normal_turnaround_ms": ordinary_end - beginning["time"],
                           "batch_turnaround_ms": end - beginning["time"],
-                          "normal_tiles_waiting_before_high": len(ready["queues"]["normal"])}
+                          "normal_tiles_waiting_before_high": len(ready["queues"]["normal"]),
+                          "first_dispatch_priority": first_after["priority"], "first_dispatch_queues": candidates}
                 results[policy].append(result)
                 print(f"{policy} trial {trial + 1}: {json.dumps(result)}", flush=True)
             disk.unlink()
@@ -399,7 +405,15 @@ def benchmark(binary, web, directory, repeats):
     medians = {policy: {metric: statistics.median(r[metric] for r in records) for metric in metrics}
                for policy, records in results.items()}
     print(f"Medians: {json.dumps(medians)}", flush=True)
-    return {"normal_dimensions": load_size, "high_dimensions": [129, 97], "workers": 4,
+    cpu = next((line.partition(":")[2].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
+                if line.startswith("model name")), platform.machine())
+    measured_at = datetime.now().astimezone()
+    return {"recorded_on": measured_at.date().isoformat(), "recorded_at": measured_at.isoformat(timespec="seconds"),
+            "environment": f"{platform.system()} {platform.release()} · {cpu}",
+            "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
+            "normal_input_sha256": hashlib.sha256(ordinary_image).hexdigest(),
+            "high_input_sha256": hashlib.sha256(urgent_image).hexdigest(),
+            "normal_dimensions": load_size, "high_dimensions": [129, 97], "workers": 4,
             "tile_size": 256, "demo_delay_ms": 0, "trials": results, "medians": medians}
 
 
@@ -410,7 +424,7 @@ def main():
     parser.add_argument("--fixture", type=Path, help="Acceptance PNG, defaults to web/demo.png")
     parser.add_argument("--evidence", type=Path, help="Write raw observations and events to JSON")
     parser.add_argument("--benchmark", action="store_true", help="Compare FIFO and priority with demo delay disabled")
-    parser.add_argument("--repeats", type=int, default=3, help="Benchmark trials per policy")
+    parser.add_argument("--repeats", type=int, default=6, help="Benchmark trials per policy")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
@@ -423,6 +437,7 @@ def main():
         else:
             evidence = acceptance(binary, web, fixture, directory)
     if args.evidence:
+        args.evidence.parent.mkdir(parents=True, exist_ok=True)
         args.evidence.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 

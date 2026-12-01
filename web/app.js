@@ -11,7 +11,7 @@ const eventLabels = {
   submit: '任务提交', submitted: '任务提交', job_submitted: '任务提交',
   dequeue: '出队', dispatch: '分配图块', dispatched: '分配图块', tile_dispatch: '分配图块',
   committed: '图块已提交', commit: '图块已提交', tile_done: '图块已提交',
-  done: '任务完成', job_done: '任务完成', job_failed: '任务失败', tile_failed: '图块处理失败',
+  job_recovered: '任务从镜像恢复', done: '任务完成', job_done: '任务完成', job_failed: '任务失败', tile_failed: '图块处理失败',
   retry: '重新入队', requeue: '重新入队', requeued: '重新入队',
   worker_exit: '工作进程退出', worker_spawn: '工作进程启动', worker_start: '工作进程启动',
   worker_stop: '终止工作进程', worker_killed: '工作进程已终止',
@@ -24,6 +24,7 @@ const clockFormat = new Intl.DateTimeFormat('zh-CN', {
 let state = null;
 let selectedJob = null;
 let selectedTile = null;
+let selectedAttempt = null;
 let pendingJob = null;
 let mode = 'tiles';
 let selectedFile = null;
@@ -43,6 +44,7 @@ let canvasFrame = null;
 let nextTileRetry = Infinity;
 let timeline = null;
 const history = new Map();
+const verifications = new Map();
 const tiles = new Map();
 const renderKeys = new Map();
 
@@ -130,18 +132,24 @@ async function sync(token) {
   try {
     const data = await api(`/api/state?since=${encodeURIComponent(newestSeq)}`);
     if (token !== generation) return;
+    if (state && (state.user.username !== data.user.username || state.user.role !== data.user.role || Number(data.last_seq) < newestSeq)) {
+      endSession(false);
+      scheduleSync(0);
+      return;
+    }
     syncError = false;
     connection('live', '已连接');
     state = data;
     for (const event of data.events || []) history.set(event.seq, event);
     newestSeq = Math.max(newestSeq, Number(data.last_seq) || 0);
-    if (history.size > 180) {
+    if (history.size > 4096) {
       const sorted = [...history.keys()].sort((a, b) => a - b);
-      for (const seq of sorted.slice(0, history.size - 180)) history.delete(seq);
+      for (const seq of sorted.slice(0, history.size - 4096)) history.delete(seq);
     }
     show('login', false);
     show('workspace', true);
     renderWorkspace();
+    window.TileFlowLab?.update(state);
   } catch (error) {
     if (token !== generation) return;
     if (error.status === 401) {
@@ -164,6 +172,7 @@ function endSession(expired) {
   state = null;
   selectedJob = null;
   selectedTile = null;
+  selectedAttempt = null;
   pendingJob = null;
   watchedStop = null;
   paintedJob = null;
@@ -171,6 +180,14 @@ function endSession(expired) {
   nextTileRetry = Infinity;
   newestSeq = 0;
   timeline = null;
+  verifications.clear();
+  byId('trace-window').value = 'overlap';
+  byId('trace-arrival').replaceChildren();
+  byId('trace-decision-events').replaceChildren();
+  for (const id of ['trace-range', 'trace-policy', 'verify-status', 'job-recovery', 'queue-decision', 'retry-summary', 'job-name']) write(id, '');
+  byId('experiment-lab').open = false;
+  window.TileFlowLab?.reset();
+  window.TileFlowSeams.select(null);
   history.clear();
   tiles.clear();
   renderKeys.clear();
@@ -197,14 +214,16 @@ function tileForSelection(job) {
   return job?.tiles?.find((tile) => String(tile.id) === String(selectedTile));
 }
 
-function selectJob(jobId, tileId = null) {
+function selectJob(jobId, tileId = null, attemptId = null) {
   if (String(selectedJob) !== String(jobId) || tileId !== null) selectedTile = tileId;
   selectedJob = jobId;
+  selectedAttempt = attemptId;
   renderWorkspace();
 }
 
 function selectTile(tileId) {
   selectedTile = tileId;
+  selectedAttempt = null;
   renderSelectedTile(jobForSelection());
   renderCanvases(jobForSelection());
   updateTimelineSelection();
@@ -217,6 +236,7 @@ function renderWorkspace() {
   write('account-role', admin ? '管理员' : '普通用户');
   write('account-avatar', state.user.username.slice(0, 1).toUpperCase());
   show('system', admin);
+  show('experiment-lab', admin);
   const jobs = [...(state.jobs || [])].sort((a, b) => b.submitted - a.submitted || Number(b.id) - Number(a.id));
   if (pendingJob) {
     const pending = pendingJob.id !== undefined
@@ -226,6 +246,7 @@ function renderWorkspace() {
       pendingJob = null;
       selectedJob = pending.id;
       selectedTile = null;
+      selectedAttempt = null;
     }
   }
   if (watchedStop) {
@@ -234,6 +255,7 @@ function renderWorkspace() {
     if (exit && jobs.some((job) => job.id === exit.job)) {
       selectedJob = exit.job;
       selectedTile = exit.tile;
+      selectedAttempt = null;
       watchedStop = null;
       setMode('tiles');
       if (matchMedia('(max-width: 760px)').matches) {
@@ -282,6 +304,7 @@ function renderJobList(jobs, admin) {
 }
 
 function renderJob(job) {
+  window.TileFlowSeams.select(job);
   show('empty-view', !job);
   show('job-view', Boolean(job));
   if (!job) {
@@ -291,12 +314,18 @@ function renderJob(job) {
   const id = encodeURIComponent(job.id);
   const download = byId('download-result');
   const complete = job.status === 'done';
+  renderVerification(job);
   write('job-name', job.name);
   byId('job-name').title = job.name;
   write('job-operation', operationLabels[job.op] || job.op);
   write('job-priority', job.priority === 'high' ? '高' : '普通');
   write('job-progress-label', `${job.done} / ${job.total}`);
   setStatus('job-status', job.status);
+  show('job-recovery', Boolean(job.recovery));
+  if (job.recovery) {
+    const recovery = job.recovery;
+    write('job-recovery', `${prettyTime(recovery.time)} 从镜像恢复 · 保留 ${recovery.retained_tiles} 块 · 待补算 ${recovery.missing_tiles} 块 · 中断 ${recovery.interrupted_attempts} 次尝试`);
+  }
   showError('job-error', job.error);
   const progress = byId('job-progress');
   progress.max = job.total || 1;
@@ -340,11 +369,13 @@ function renderJob(job) {
 function renderSelectedTile(job) {
   const tile = tileForSelection(job);
   const attempts = tile?.attempts || [];
+  write('tile-job-label', job ? `任务 #${job.id} · 图块` : '图块');
   if (tile) byId('tile-select').value = tile.id;
   setStatus('tile-status', tile?.status, { ...statusLabels, done: '已提交' });
   write('tile-location', tile ? `${tile.w} × ${tile.h} px` : '');
   byId('tile-select').disabled = !tile;
   show('attempt-empty', attempts.length === 0);
+  if (!attempts.length) write('attempt-empty', tile ? '图块等待派发。' : '运行任务后可查看图块记录');
   const latest = attempts.at(-1);
   const lastFailure = attempts.slice(0, -1).reverse().find((attempt) => attempt.status === 'failed');
   let summary = '';
@@ -358,23 +389,81 @@ function renderSelectedTile(job) {
   retry.textContent = summary;
   retry.hidden = !summary;
   retry.dataset.status = tile?.status || '';
-  syncMarkup('attempts', [job?.id, tile?.id, attempts], () => {
-    const rows = attempts.map((entry) => {
+  const events = tile ? [...history.values()].filter((event) => event.job === job.id && event.tile === tile.id && event.attempt > 0) : [];
+  syncMarkup('attempts', [job?.id, tile?.id, selectedAttempt, attempts, events], () => {
+    const rows = attempts.map((entry, index) => {
       const row = node('div', 'attempt');
+      row.dataset.selected = String(entry.attempt === selectedAttempt);
       const top = node('div', 'attempt-top');
-      const label = node('strong', 'mono', `PID ${entry.pid}`);
-      label.title = `尝试 #${entry.attempt}`;
-      const status = node('span', 'status-pill', attemptLabels[entry.status] || entry.status);
+      const label = node('strong', 'mono', `尝试 #${entry.attempt} · PID ${entry.pid}`);
+      const elapsed = entry.end > 0 ? ` · ${entry.end_observed_on_restart ? '≤ ' : ''}${prettyDuration(entry.end - entry.start)}` : '';
+      const status = node('span', 'status-pill', (attemptLabels[entry.status] || entry.status) + elapsed);
       status.dataset.status = attemptVisualStatus(entry);
       top.append(label, status);
-      const timing = node('time', 'mono', entry.end > 0 ? prettyDuration(entry.end - entry.start) : '进行中');
-      timing.title = `${prettyTime(entry.start)} → ${prettyTime(entry.end)}`;
-      row.append(top, timing);
+      row.append(top);
+      const end = entry.end ? prettyTime(entry.end) : '进行中';
+      row.append(node('p', 'attempt-window mono', `尝试区间 ${prettyTime(entry.start)} → ${end}${entry.end_observed_on_restart ? '（上限）' : ''}`));
+      const steps = events.filter((event) => event.attempt === entry.attempt);
+      if (!steps.some((step) => step.type === 'dispatch')) {
+        row.append(attemptStep(entry.start, index ? '再次派发' : '派发图块', 'dispatch'));
+      }
+      for (const step of steps) {
+        const label = step.type === 'dispatch' ? (index ? '再次派发' : '派发图块') : eventLabels[step.type] || step.type;
+        row.append(attemptStep(step.time, label, step.type));
+      }
+      if (entry.end && !steps.some((step) => ['worker_exit', 'commit', 'tile_failed', 'attempt_interrupted'].includes(step.type))) {
+        row.append(attemptStep(entry.end, entry.end_observed_on_restart ? '重启后确认状态' : '尝试结束', 'end'));
+      }
       if (entry.error) row.append(node('p', '', entry.error));
       return row;
     });
     byId('attempt-list').replaceChildren(...rows);
   });
+}
+
+function attemptStep(time, label, type) {
+  const line = node('div', 'attempt-step');
+  line.dataset.type = type;
+  line.append(node('time', 'mono', prettyTime(time)), node('span', '', label));
+  return line;
+}
+
+function renderVerification(job) {
+  const complete = job?.status === 'done';
+  show('verify-row', complete);
+  if (!complete) return;
+  const current = verifications.get(job.id);
+  const control = byId('verify-result');
+  control.disabled = current?.status === 'loading';
+  control.textContent = control.disabled ? '校验中…' : current ? '重新校验' : '校验结果';
+  byId('verify-status').dataset.status = current?.status || '';
+  write('verify-status', current?.message || '与整图 OpenCV 参考结果逐像素比较');
+}
+
+async function verifyResult() {
+  const job = jobForSelection();
+  if (job?.status !== 'done' || verifications.get(job.id)?.status === 'loading') return;
+  const session = generation;
+  verifications.set(job.id, { status: 'loading', message: '正在读取最终图像并逐像素比较…' });
+  renderVerification(job);
+  try {
+    const result = await api(`/api/jobs/${encodeURIComponent(job.id)}/verify`);
+    if (session !== generation) return;
+    let message;
+    if (result.dimensions_match === false) {
+      message = `尺寸不一致 · 参考 ${result.width} × ${result.height} px，结果 ${result.result_width} × ${result.result_height} px`;
+    } else {
+      const total = result.total_pixels ?? result.pixels;
+      if (![total, result.different_pixels, result.max_delta].every(Number.isFinite)) throw new Error('校验返回的数据不完整。');
+      message = `${result.different_pixels === 0 ? '像素一致' : '存在像素差异'} · 差异 ${integerFormat.format(result.different_pixels)} / ${integerFormat.format(total)} 像素 · 最大通道差 ${result.max_delta}`;
+    }
+    verifications.set(job.id, { status: result.dimensions_match !== false && result.different_pixels === 0 ? 'done' : 'failed', message });
+  } catch (error) {
+    if (session !== generation) return;
+    if (error.status === 401) return endSession(true);
+    verifications.set(job.id, { status: 'failed', message: error.message });
+  }
+  if (jobForSelection()?.id === job.id) renderVerification(job);
 }
 
 function setMode(value) {
@@ -490,67 +579,6 @@ function attemptVisualStatus(attempt) {
   return attempt.status === 'running' ? 'running' : 'failed';
 }
 
-function renderTimeline(job) {
-  const attempts = (job?.tiles || []).flatMap((tile) => (tile.attempts || [])
-    .filter((attempt) => Number(attempt.pid) > 0 && Number(attempt.start) > 0)
-    .map((attempt) => ({ ...attempt, tile: tile.id })));
-  const visible = attempts.length > 0;
-  show('timeline-empty', !visible);
-  show('timeline-scroll', visible);
-  show('timeline-legend', visible);
-  if (!visible) return;
-  syncMarkup('timeline', [job.id, attempts], () => {
-    const grouped = new Map();
-    for (const attempt of attempts) {
-      if (!grouped.has(attempt.pid)) grouped.set(attempt.pid, []);
-      grouped.get(attempt.pid).push(attempt);
-    }
-    const start = Math.min(...attempts.map((attempt) => attempt.start));
-    const positions = [];
-    const axis = node('div', 'time-axis');
-    const labels = Array.from({ length: 5 }, () => node('span', 'mono'));
-    const labelGroup = node('div', 'time-labels');
-    labelGroup.append(...labels);
-    axis.append(node('b', '', '工作进程'), labelGroup);
-    const rows = [...grouped.entries()].sort((a, b) => a[0] - b[0]).map(([pid, entries]) => {
-      const row = node('div', 'timeline-row');
-      const track = node('div', 'timeline-track');
-      for (const attempt of entries) {
-        const bar = button('timeline-bar', `#${attempt.tile}`, () => selectTile(attempt.tile));
-        bar.dataset.status = attemptVisualStatus(attempt);
-        const status = attemptLabels[attempt.status] || attempt.status;
-        bar.title = `图块 #${attempt.tile} · 尝试 #${attempt.attempt} · PID ${pid} · ${status} · ${prettyTime(attempt.start)} → ${prettyTime(attempt.end)}`;
-        bar.setAttribute('aria-label', bar.title);
-        track.append(bar);
-        positions.push({ attempt, bar });
-      }
-      row.append(node('strong', 'pid-label mono', `PID ${pid}`), track);
-      return row;
-    });
-    timeline = { start, positions, labels };
-    byId('timeline-content').replaceChildren(axis, ...rows);
-  });
-  const now = Date.now();
-  const endTimes = timeline.positions.map(({ attempt }) => attempt.end > 0
-    ? attempt.end
-    : attempt.status === 'running' ? Math.max(now, attempt.start) : attempt.start);
-  const duration = Math.max(40, Math.ceil((Math.max(...endTimes) - timeline.start) / 4) * 4);
-  timeline.labels.forEach((label, index) => { label.textContent = `+${prettyDuration(index * duration / 4)}`; });
-  timeline.positions.forEach(({ attempt, bar }, index) => {
-    const left = (attempt.start - timeline.start) / duration;
-    const width = (endTimes[index] - attempt.start) / duration;
-    bar.style.left = `min(${100 * left}%, calc(100% - 8px))`;
-    bar.style.width = `${100 * Math.max(0, width)}%`;
-  });
-  updateTimelineSelection();
-}
-
-function updateTimelineSelection() {
-  for (const { attempt, bar } of timeline?.positions || []) {
-    bar.setAttribute('aria-current', String(String(attempt.tile) === String(selectedTile)));
-  }
-}
-
 function renderSystem() {
   const workers = state.workers || [];
   const { high = [], normal = [] } = state.queues || {};
@@ -622,8 +650,8 @@ function renderSystem() {
 }
 
 function renderEvents() {
-  const events = [...history.values()].sort((a, b) => b.seq - a.seq);
-  write('event-count', `${events.length} 条`);
+  const events = [...history.values()].sort((a, b) => b.seq - a.seq).slice(0, 180);
+  write('event-count', `最近 ${events.length} 条`);
   syncMarkup('events', events, () => {
     const rows = events.map((event) => {
       const row = node('div', 'event-row');
@@ -806,6 +834,10 @@ const stopDialog = byId('stop-dialog');
 for (const dialog of [uploadDialog, stopDialog]) bindDialog(dialog);
 for (const control of all('[data-open-upload]')) control.addEventListener('click', openUpload);
 byId('demo-normal').addEventListener('click', () => runSample('normal'));
+byId('verify-result').addEventListener('click', verifyResult);
+byId('trace-window').addEventListener('change', () => renderTimeline(jobForSelection()));
+byId('trace-arrival').addEventListener('change', () => renderTimeline(jobForSelection()));
+byId('trace-export').addEventListener('click', exportTrace);
 byId('demo-high').addEventListener('click', () => runSample('high'));
 byId('upload-file').addEventListener('change', (event) => setFile(event.target.files[0] || null));
 const dropArea = byId('drop-area');

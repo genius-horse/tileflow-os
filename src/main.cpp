@@ -1,4 +1,5 @@
 #include "service.hpp"
+#include "storage_cli.hpp"
 #include "tileflow/worker.hpp"
 
 #include <algorithm>
@@ -41,6 +42,15 @@ int main(int argc, char** argv) {
     using namespace tileflow;
     try {
         const std::string action = argc >= 2 ? argv[1] : "";
+        if ((action == "--backup" || action == "--restore") && argc == 4) {
+            Disk::copyImage(argv[2], argv[3]);
+            std::cout << "Image copied to " << argv[3] << '\n';
+            return 0;
+        }
+        if (action == "--cache-bench" && argc == 2) {
+            std::cout << cache_benchmark_json() << '\n';
+            return 0;
+        }
         if (action == "--worker" && argc == 3)
             return worker_main(number(argv[2], 0, 1000000));
         if (action == "--serial" && argc == 5) {
@@ -71,7 +81,10 @@ int main(int argc, char** argv) {
         if (action == "--help") {
             std::cout << "tileflow [--port 8080] [--image disk.img] [--disk-mib 256]\n"
                       << "         [--workers 4] [--tile-size 256] [--demo-delay-ms 0]\n"
-                      << "         [--policy priority|fifo] [--web DIR]\n"
+                      << "         [--policy priority|fifo] [--web DIR] [--cache-blocks 64]\n"
+                      << "tileflow --backup OFFLINE.img NEW-BACKUP.img\n"
+                      << "tileflow --restore BACKUP.img NEW-RESTORED.img\n"
+                      << "tileflow --cache-bench\n"
                       << "tileflow --serial grayscale|invert|blur INPUT OUTPUT.png\n"
                       << "tileflow --compare FIRST.png SECOND.png\n";
             return 0;
@@ -86,6 +99,7 @@ int main(int argc, char** argv) {
             if (flag == "--port") options.port = number(value, 1, 65535);
             else if (flag == "--image") options.disk = value;
             else if (flag == "--disk-mib") options.disk_mib = number(value, 4, 4096);
+            else if (flag == "--cache-blocks") options.cache_blocks = number(value, 0, 8192);
             else if (flag == "--workers") options.workers = number(value, 1, 16);
             else if (flag == "--tile-size") options.tile_size = number(value, 64, 512);
             else if (flag == "--demo-delay-ms") options.delay_ms = number(value, 0, 5000);

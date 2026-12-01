@@ -1,0 +1,207 @@
+{
+  "recorded_on": "2026-12-01",
+  "recorded_at": "2026-12-01T23:00:00+08:00",
+  "environment": "Linux 5.15.0-139-generic · Intel(R) Core(TM) i9-14900K",
+  "binary_sha256": "667a9fd874015c6f263924953c62369cb42bf33c8750e726a782ad80902da351",
+  "normal_input_sha256": "5fc3b17cd4dbed8047d18ce74621b629b38637d43b82d11be196e80a71149f10",
+  "high_input_sha256": "b1a6d1b7acf90d166d62b9e50e43c0827932eff53ad7d7fb6ad1198ad16ef5c7",
+  "normal_dimensions": [
+    3073,
+    2049
+  ],
+  "high_dimensions": [
+    129,
+    97
+  ],
+  "workers": 4,
+  "tile_size": 256,
+  "demo_delay_ms": 0,
+  "trials": {
+    "priority": [
+      {
+        "trial": 1,
+        "run_order_in_pair": 1,
+        "high_dispatch_wait_ms": 77,
+        "high_turnaround_ms": 203,
+        "normal_turnaround_ms": 9598,
+        "batch_turnaround_ms": 9598,
+        "normal_tiles_waiting_before_high": 92,
+        "first_dispatch_priority": "high",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 86
+        }
+      },
+      {
+        "trial": 2,
+        "run_order_in_pair": 2,
+        "high_dispatch_wait_ms": 127,
+        "high_turnaround_ms": 253,
+        "normal_turnaround_ms": 9556,
+        "batch_turnaround_ms": 9556,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "high",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 80
+        }
+      },
+      {
+        "trial": 3,
+        "run_order_in_pair": 1,
+        "high_dispatch_wait_ms": 77,
+        "high_turnaround_ms": 203,
+        "normal_turnaround_ms": 11574,
+        "batch_turnaround_ms": 11574,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "high",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 86
+        }
+      },
+      {
+        "trial": 4,
+        "run_order_in_pair": 2,
+        "high_dispatch_wait_ms": 199,
+        "high_turnaround_ms": 384,
+        "normal_turnaround_ms": 11845,
+        "batch_turnaround_ms": 11845,
+        "normal_tiles_waiting_before_high": 107,
+        "first_dispatch_priority": "high",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 86
+        }
+      },
+      {
+        "trial": 5,
+        "run_order_in_pair": 1,
+        "high_dispatch_wait_ms": 137,
+        "high_turnaround_ms": 264,
+        "normal_turnaround_ms": 9845,
+        "batch_turnaround_ms": 9845,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "high",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 107
+        }
+      },
+      {
+        "trial": 6,
+        "run_order_in_pair": 2,
+        "high_dispatch_wait_ms": 130,
+        "high_turnaround_ms": 257,
+        "normal_turnaround_ms": 9551,
+        "batch_turnaround_ms": 9551,
+        "normal_tiles_waiting_before_high": 95,
+        "first_dispatch_priority": "high",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 89
+        }
+      }
+    ],
+    "fifo": [
+      {
+        "trial": 1,
+        "run_order_in_pair": 2,
+        "high_dispatch_wait_ms": 8461,
+        "high_turnaround_ms": 8958,
+        "normal_turnaround_ms": 9549,
+        "batch_turnaround_ms": 9651,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "normal",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 107
+        }
+      },
+      {
+        "trial": 2,
+        "run_order_in_pair": 1,
+        "high_dispatch_wait_ms": 8246,
+        "high_turnaround_ms": 8744,
+        "normal_turnaround_ms": 9432,
+        "batch_turnaround_ms": 9540,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "normal",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 107
+        }
+      },
+      {
+        "trial": 3,
+        "run_order_in_pair": 2,
+        "high_dispatch_wait_ms": 11297,
+        "high_turnaround_ms": 11882,
+        "normal_turnaround_ms": 12329,
+        "batch_turnaround_ms": 12433,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "normal",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 110
+        }
+      },
+      {
+        "trial": 4,
+        "run_order_in_pair": 1,
+        "high_dispatch_wait_ms": 10577,
+        "high_turnaround_ms": 11054,
+        "normal_turnaround_ms": 11614,
+        "batch_turnaround_ms": 11751,
+        "normal_tiles_waiting_before_high": 110,
+        "first_dispatch_priority": "normal",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 107
+        }
+      },
+      {
+        "trial": 5,
+        "run_order_in_pair": 2,
+        "high_dispatch_wait_ms": 8377,
+        "high_turnaround_ms": 8812,
+        "normal_turnaround_ms": 9586,
+        "batch_turnaround_ms": 9687,
+        "normal_tiles_waiting_before_high": 107,
+        "first_dispatch_priority": "normal",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 107
+        }
+      },
+      {
+        "trial": 6,
+        "run_order_in_pair": 1,
+        "high_dispatch_wait_ms": 8571,
+        "high_turnaround_ms": 9074,
+        "normal_turnaround_ms": 9483,
+        "batch_turnaround_ms": 9588,
+        "normal_tiles_waiting_before_high": 113,
+        "first_dispatch_priority": "normal",
+        "first_dispatch_queues": {
+          "high": 1,
+          "normal": 110
+        }
+      }
+    ]
+  },
+  "medians": {
+    "priority": {
+      "high_dispatch_wait_ms": 128.5,
+      "high_turnaround_ms": 255.0,
+      "normal_turnaround_ms": 9721.5,
+      "batch_turnaround_ms": 9721.5
+    },
+    "fifo": {
+      "high_dispatch_wait_ms": 8516.0,
+      "high_turnaround_ms": 9016.0,
+      "normal_turnaround_ms": 9567.5,
+      "batch_turnaround_ms": 9669.0
+    }
+  }
+}

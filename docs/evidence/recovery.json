@@ -1,0 +1,554 @@
+{
+  "parent_sigkill": {
+    "job": 1,
+    "signal": "SIGKILL",
+    "parent_before": 3794090,
+    "parent_after": 3794284,
+    "old_worker_pids": [
+      3794091,
+      3794092,
+      3794093,
+      3794094
+    ],
+    "old_workers_exited": true,
+    "retained_tiles": [
+      0,
+      1,
+      2,
+      3
+    ],
+    "redispatched_tiles": [
+      4,
+      5,
+      6,
+      7,
+      8,
+      9,
+      10,
+      11,
+      12,
+      13,
+      14,
+      15,
+      16,
+      17,
+      18,
+      19
+    ],
+    "interrupted_tiles": [
+      4,
+      5,
+      6,
+      7
+    ],
+    "recovery": {
+      "interrupted_attempts": 4,
+      "missing_tiles": 16,
+      "retained_tiles": 4,
+      "time": 1796136711949
+    },
+    "verification": {
+      "different_pixels": 0,
+      "dimensions_match": true,
+      "equal": true,
+      "height": 769,
+      "job": 1,
+      "max_delta": 0,
+      "op": "blur",
+      "result_height": 769,
+      "result_width": 1025,
+      "total_pixels": 788225,
+      "width": 1025
+    },
+    "sha256": "61a04bf2a7fe59fa883f7e6f511457b12744a274a253bcebc74872eb43b5ef46",
+    "tiles": [
+      {
+        "attempts": [
+          {
+            "attempt": 1,
+            "end": 1796136711320,
+            "error": "",
+            "pid": 3794091,
+            "start": 1796136710068,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 0,
+        "pid": 3794091,
+        "status": "done",
+        "w": 256,
+        "x": 0,
+        "y": 0
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 2,
+            "end": 1796136711475,
+            "error": "",
+            "pid": 3794092,
+            "start": 1796136710119,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 1,
+        "pid": 3794092,
+        "status": "done",
+        "w": 256,
+        "x": 256,
+        "y": 0
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 3,
+            "end": 1796136711569,
+            "error": "",
+            "pid": 3794093,
+            "start": 1796136710174,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 2,
+        "pid": 3794093,
+        "status": "done",
+        "w": 256,
+        "x": 512,
+        "y": 0
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 4,
+            "end": 1796136711664,
+            "error": "",
+            "pid": 3794094,
+            "start": 1796136710225,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 3,
+        "pid": 3794094,
+        "status": "done",
+        "w": 256,
+        "x": 768,
+        "y": 0
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 5,
+            "end": 1796136711949,
+            "end_observed_on_restart": true,
+            "error": "服务重启时未发现该次派发的图块结果",
+            "pid": 3794091,
+            "reason": "server_restart",
+            "start": 1796136711422,
+            "status": "failed"
+          },
+          {
+            "attempt": 9,
+            "end": 1796136712139,
+            "error": "",
+            "pid": 3794286,
+            "start": 1796136711969,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 4,
+        "pid": 3794286,
+        "status": "done",
+        "w": 1,
+        "x": 1024,
+        "y": 0
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 6,
+            "end": 1796136711949,
+            "end_observed_on_restart": true,
+            "error": "服务重启时未发现该次派发的图块结果",
+            "pid": 3794092,
+            "reason": "server_restart",
+            "start": 1796136711770,
+            "status": "failed"
+          },
+          {
+            "attempt": 10,
+            "end": 1796136712230,
+            "error": "",
+            "pid": 3794287,
+            "start": 1796136712005,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 5,
+        "pid": 3794287,
+        "status": "done",
+        "w": 256,
+        "x": 0,
+        "y": 256
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 7,
+            "end": 1796136711949,
+            "end_observed_on_restart": true,
+            "error": "服务重启时未发现该次派发的图块结果",
+            "pid": 3794093,
+            "reason": "server_restart",
+            "start": 1796136711819,
+            "status": "failed"
+          },
+          {
+            "attempt": 11,
+            "end": 1796136712334,
+            "error": "",
+            "pid": 3794288,
+            "start": 1796136712050,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 6,
+        "pid": 3794288,
+        "status": "done",
+        "w": 256,
+        "x": 256,
+        "y": 256
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 8,
+            "end": 1796136711949,
+            "end_observed_on_restart": true,
+            "error": "服务重启时未发现该次派发的图块结果",
+            "pid": 3794094,
+            "reason": "server_restart",
+            "start": 1796136711869,
+            "status": "failed"
+          },
+          {
+            "attempt": 12,
+            "end": 1796136712771,
+            "error": "",
+            "pid": 3794289,
+            "start": 1796136712095,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 7,
+        "pid": 3794289,
+        "status": "done",
+        "w": 256,
+        "x": 512,
+        "y": 256
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 13,
+            "end": 1796136712579,
+            "error": "",
+            "pid": 3794286,
+            "start": 1796136712429,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 8,
+        "pid": 3794286,
+        "status": "done",
+        "w": 256,
+        "x": 768,
+        "y": 256
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 14,
+            "end": 1796136712673,
+            "error": "",
+            "pid": 3794287,
+            "start": 1796136712488,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 9,
+        "pid": 3794287,
+        "status": "done",
+        "w": 1,
+        "x": 1024,
+        "y": 256
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 15,
+            "end": 1796136713223,
+            "error": "",
+            "pid": 3794288,
+            "start": 1796136712533,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 10,
+        "pid": 3794288,
+        "status": "done",
+        "w": 256,
+        "x": 0,
+        "y": 512
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 16,
+            "end": 1796136713019,
+            "error": "",
+            "pid": 3794286,
+            "start": 1796136712866,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 11,
+        "pid": 3794286,
+        "status": "done",
+        "w": 256,
+        "x": 256,
+        "y": 512
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 17,
+            "end": 1796136713129,
+            "error": "",
+            "pid": 3794287,
+            "start": 1796136712911,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 12,
+        "pid": 3794287,
+        "status": "done",
+        "w": 256,
+        "x": 512,
+        "y": 512
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 18,
+            "end": 1796136713656,
+            "error": "",
+            "pid": 3794289,
+            "start": 1796136712964,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 13,
+        "pid": 3794289,
+        "status": "done",
+        "w": 256,
+        "x": 768,
+        "y": 512
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 19,
+            "end": 1796136713474,
+            "error": "",
+            "pid": 3794286,
+            "start": 1796136713313,
+            "status": "done"
+          }
+        ],
+        "h": 256,
+        "id": 14,
+        "pid": 3794286,
+        "status": "done",
+        "w": 1,
+        "x": 1024,
+        "y": 512
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 20,
+            "end": 1796136713559,
+            "error": "",
+            "pid": 3794287,
+            "start": 1796136713364,
+            "status": "done"
+          }
+        ],
+        "h": 1,
+        "id": 15,
+        "pid": 3794287,
+        "status": "done",
+        "w": 256,
+        "x": 0,
+        "y": 768
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 21,
+            "end": 1796136714071,
+            "error": "",
+            "pid": 3794288,
+            "start": 1796136713419,
+            "status": "done"
+          }
+        ],
+        "h": 1,
+        "id": 16,
+        "pid": 3794288,
+        "status": "done",
+        "w": 256,
+        "x": 256,
+        "y": 768
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 22,
+            "end": 1796136713886,
+            "error": "",
+            "pid": 3794286,
+            "start": 1796136713756,
+            "status": "done"
+          }
+        ],
+        "h": 1,
+        "id": 17,
+        "pid": 3794286,
+        "status": "done",
+        "w": 256,
+        "x": 512,
+        "y": 768
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 23,
+            "end": 1796136713976,
+            "error": "",
+            "pid": 3794287,
+            "start": 1796136713797,
+            "status": "done"
+          }
+        ],
+        "h": 1,
+        "id": 18,
+        "pid": 3794287,
+        "status": "done",
+        "w": 256,
+        "x": 768,
+        "y": 768
+      },
+      {
+        "attempts": [
+          {
+            "attempt": 24,
+            "end": 1796136714179,
+            "error": "",
+            "pid": 3794289,
+            "start": 1796136713841,
+            "status": "done"
+          }
+        ],
+        "h": 1,
+        "id": 19,
+        "pid": 3794289,
+        "status": "done",
+        "w": 1,
+        "x": 1024,
+        "y": 768
+      }
+    ]
+  },
+  "checkpoint_gap": {
+    "fixture": "offline reconstruction of tile-committed / manifest-running boundary",
+    "tile": 19,
+    "attempt": {
+      "attempt": 24,
+      "end": 1796136716601,
+      "end_observed_on_restart": true,
+      "error": "",
+      "pid": 3794289,
+      "start": 1796136713841,
+      "status": "done"
+    },
+    "recovery": {
+      "interrupted_attempts": 0,
+      "missing_tiles": 0,
+      "retained_tiles": 20,
+      "time": 1796136716601
+    },
+    "redispatches": 0,
+    "sha256": "61a04bf2a7fe59fa883f7e6f511457b12744a274a253bcebc74872eb43b5ef46",
+    "verify_negative_inverted": {
+      "different_pixels": 788225,
+      "dimensions_match": true,
+      "equal": false,
+      "height": 769,
+      "job": 1,
+      "max_delta": 195,
+      "op": "blur",
+      "result_height": 769,
+      "result_width": 1025,
+      "total_pixels": 788225,
+      "width": 1025
+    },
+    "verify_negative_smaller": {
+      "different_pixels": null,
+      "dimensions_match": false,
+      "equal": false,
+      "height": 769,
+      "job": 1,
+      "max_delta": null,
+      "op": "blur",
+      "result_height": 7,
+      "result_width": 5,
+      "total_pixels": 788225,
+      "width": 1025
+    }
+  },
+  "disk_full": [
+    {
+      "capacity_mib": 4,
+      "stage": "final",
+      "status_after_restart": "failed",
+      "error": "保存最终图像失败: disk data region is full: No space left on device",
+      "committed": 12,
+      "total": 12,
+      "prior_result_sha256": "0a29272225d477cc52ce24d95c4c593b2670b6742abf501c8b3e3739fff9227e"
+    },
+    {
+      "capacity_mib": 4,
+      "stage": "tile",
+      "status_after_restart": "failed",
+      "error": "图块无法提交: disk data region is full: No space left on device",
+      "committed": 8,
+      "total": 16,
+      "prior_result_sha256": "0a29272225d477cc52ce24d95c4c593b2670b6742abf501c8b3e3739fff9227e"
+    }
+  ]
+}

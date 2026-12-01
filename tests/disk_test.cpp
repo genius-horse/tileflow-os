@@ -3,12 +3,23 @@
 #include <algorithm>
 #include <cerrno>
 #include <cstdlib>
+#include <csignal>
+#include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <system_error>
 
 #include <unistd.h>
+#include <sys/wait.h>
+
+#ifdef TILEFLOW_DISK_TESTING
+static const char* crash_phase = nullptr;
+extern "C" void tileflow_disk_test_phase(const char* phase) {
+    if (crash_phase && std::strcmp(phase, crash_phase) == 0) ::kill(::getpid(), SIGKILL);
+}
+#endif
 
 namespace {
 
@@ -30,7 +41,10 @@ public:
         path = name;
     }
 
-    ~TempImage() { ::unlink(path.c_str()); }
+    ~TempImage() {
+        ::unlink(path.c_str());
+        ::unlink((path + ".tileflow-journal").c_str());
+    }
 
     std::string path;
 };
@@ -151,6 +165,161 @@ void inodeExhaustion() {
     require(disk.exists("/new"), "freed inode could not be reused");
 }
 
+void cacheCoherence() {
+    TempImage image;
+    Disk disk(image.path, 128 * block_size, 2);
+    for (std::uint8_t i = 0; i < 3; ++i) disk.put("/" + std::to_string(i), {i});
+    for (int index : {0, 1, 0, 2, 0, 1}) {
+        require(disk.read("/" + std::to_string(index)) == Bytes({static_cast<std::uint8_t>(index)}),
+                "incorrect cached bytes");
+    }
+    const auto s = disk.stats();
+    require(s.cache_capacity == 2 && s.cache_hits == 2 && s.cache_misses == 4,
+            "LRU did not evict the least recently used payload");
+    disk.put("/0", {99});
+    disk.remove("/1");
+    disk.put("/new", {111});
+    require(disk.read("/new") == Bytes({111}) && disk.read("/0") == Bytes({99}),
+            "stale data after block reuse or replacement");
+    TempImage disabled;
+    Disk bypass(disabled.path, 64 * block_size, 0);
+    bypass.put("/p", Bytes(block_size + 2, 4));
+    bypass.read("/p");
+    bypass.read("/p");
+    require(bypass.stats().cache_hits == 0 && bypass.stats().cache_misses == 4, "cache bypass failed");
+}
+
+void backupRestore() {
+    TempImage source, backup, restored, invalid;
+    ::unlink(backup.path.c_str());
+    ::unlink(restored.path.c_str());
+    Bytes data(19 * block_size + 23, 37);
+    DiskStats before{};
+    {
+        Disk disk(source.path, 512 * block_size + 11);
+        disk.mkdir("/work");
+        disk.put("/work/p", data);
+        before = disk.stats();
+        expectError(std::errc::resource_unavailable_try_again,
+                    [&] { Disk::copyImage(source.path, backup.path); });
+        require(!std::filesystem::exists(backup.path), "busy backup created a destination");
+    }
+    expectError(std::errc::no_such_file_or_directory,
+                [&] { Disk::copyImage(backup.path, restored.path); });
+    expectError(std::errc::invalid_argument, [&] { Disk::copyImage(invalid.path, backup.path); });
+    expectError(std::errc::invalid_argument,
+                [&] { Disk::copyImage(source.path, source.path + ".tileflow-journal"); });
+    Disk::copyImage(source.path, backup.path);
+    Disk::copyImage(backup.path, restored.path);
+    expectError(std::errc::file_exists, [&] { Disk::copyImage(source.path, restored.path); });
+    require(std::filesystem::file_size(restored.path) == std::filesystem::file_size(source.path),
+            "copy changed image geometry");
+    std::ifstream original(source.path, std::ios::binary), copy(restored.path, std::ios::binary);
+    require(std::equal(std::istreambuf_iterator<char>(original), {}, std::istreambuf_iterator<char>(copy)),
+            "round-trip image bytes changed");
+    Disk disk(restored.path, 0);
+    require(sameStats(before, disk.stats()) && disk.read("/work/p") == data, "restored file contents differ");
+    disk.remove("/work/p");
+    Disk pristine(backup.path, 0);
+    require(pristine.exists("/work/p"), "restored disk aliases backup");
+}
+
+#ifdef TILEFLOW_DISK_TESTING
+template <typename Operation>
+void killAt(const char* phase, Operation operation) {
+    const auto child = ::fork();
+    if (child < 0) throw std::system_error(errno, std::generic_category(), "fork test process");
+    if (child == 0) {
+        crash_phase = phase;
+        try { operation(); } catch (...) { ::_exit(2); }
+        ::_exit(3);
+    }
+    int status = 0;
+    if (::waitpid(child, &status, 0) != child) throw std::runtime_error("waitpid failed");
+    require(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "transaction never reached crash phase");
+}
+
+void crashRecovery() {
+    const Bytes old(17 * block_size + 1, 1), next(1039 * block_size + 3, 7);
+    for (const std::string op : {"create", "replace", "remove", "mkdir"}) {
+        TempImage base, reference;
+        ::unlink(reference.path.c_str());
+        DiskStats before{};
+        {
+            Disk disk(base.path, 8 * 1024 * 1024);
+            disk.put("/keep", {91});
+            if (op == "replace" || op == "remove") disk.put("/x", old);
+            for (int i = static_cast<int>(disk.list("/").size()); i < 15; ++i)
+                disk.put("/s" + std::to_string(i), {});
+            before = disk.stats();
+        }
+        const auto mutate = [&](Disk& disk) {
+            if (op == "mkdir") disk.mkdir("/x");
+            else if (op == "remove") disk.remove("/x");
+            else disk.put("/x", next);
+        };
+        Disk::copyImage(base.path, reference.path);
+        DiskStats after{};
+        {
+            Disk disk(reference.path, 0);
+            mutate(disk);
+            after = disk.stats();
+        }
+        for (const char* checkpoint : {"payload-durable", "journal-prepared", "journal-committed",
+                                       "home-write", "home-durable"}) {
+            TempImage image;
+            ::unlink(image.path.c_str());
+            Disk::copyImage(base.path, image.path);
+            killAt(checkpoint, [&] { Disk disk(image.path, 0); mutate(disk); });
+            const bool committed = std::strcmp(checkpoint, "payload-durable") != 0 &&
+                                   std::strcmp(checkpoint, "journal-prepared") != 0;
+            if (committed) killAt("home-write", [&] { Disk recovering(image.path, 0); });
+            Disk disk(image.path, 0);
+            require(sameStats(disk.stats(), committed ? after : before), "recovery leaked allocated space");
+            require(disk.read("/keep") == Bytes({91}), "recovery changed an unrelated file");
+            if (committed && op == "mkdir") require(disk.list("/x").empty(), "recovered directory is invalid");
+            else if (committed && op != "remove") require(disk.read("/x") == next, "committed data lost");
+            else if (!committed && (op == "remove" || op == "replace"))
+                require(disk.read("/x") == old, "uncommitted operation destroyed old data");
+            else require(!disk.exists("/x"), "directory entry partially committed");
+            require(!std::filesystem::exists(image.path + ".tileflow-journal"), "hot journal left behind");
+        }
+    }
+}
+
+void interruptedFormatAndCorruptJournal() {
+    for (const char* checkpoint : {"format-intent", "format-sized"}) {
+        TempImage image;
+        killAt(checkpoint, [&] { Disk disk(image.path, 64 * block_size); });
+        killAt("format-sized", [&] { Disk retry(image.path, 0); });
+        Disk recovered(image.path, 0);
+        require(std::filesystem::file_size(image.path) == 64 * block_size, "lost format capacity");
+        require(recovered.list("/").empty(), "interrupted format retained directory entries");
+        recovered.put("/ok", {1});
+        require(recovered.read("/ok") == Bytes({1}), "recovered empty image unusable");
+    }
+    TempImage image;
+    { Disk empty(image.path, 64 * block_size); }
+    killAt("journal-committed", [&] { Disk disk(image.path, 0); disk.put("/ok", {42}); });
+    const auto journal = image.path + ".tileflow-journal";
+    auto flip = [&] {
+        std::fstream stream(journal, std::ios::binary | std::ios::in | std::ios::out);
+        stream.exceptions(std::ios::failbit | std::ios::badbit);
+        stream.seekg(60);
+        char byte;
+        stream.get(byte);
+        stream.seekp(60);
+        stream.put(static_cast<char>(byte ^ 1));
+        stream.close();
+    };
+    flip();
+    expectError(std::errc::io_error, [&] { Disk corrupt(image.path, 0); });
+    flip();
+    Disk repaired(image.path, 0);
+    require(repaired.read("/ok") == Bytes({42}), "journal did not recover after checksum repair");
+}
+#endif
+
 } // namespace
 
 int main() {
@@ -158,6 +327,12 @@ int main() {
         persistenceAndRecycling();
         blockExhaustion();
         inodeExhaustion();
+        cacheCoherence();
+        backupRestore();
+#ifdef TILEFLOW_DISK_TESTING
+        crashRecovery();
+        interruptedFormatAndCorruptJournal();
+#endif
         std::cout << "disk tests passed\n";
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -4,6 +4,7 @@
 #include <array>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstring>
 #include <fcntl.h>
 #include <new>
@@ -16,6 +17,7 @@
 #include <opencv2/core.hpp>
 #include <opencv2/imgcodecs.hpp>
 #include <opencv2/imgproc.hpp>
+#include <sys/prctl.h>
 #include <sys/socket.h>
 #include <unistd.h>
 
@@ -257,8 +259,13 @@ std::vector<Rect> split(int width, int height, int tile_size) {
     return tiles;
 }
 
+Image crop(const Image& image, Rect rect) {
+    if (!fits(rect, image)) throw std::invalid_argument("tile is outside the image");
+    return copy_image(as_mat(image)(as_roi(rect)));
+}
+
 Image crop_for(const Image& image, Rect rect, const std::string& op) {
-    return copy_image(as_mat(image)(as_roi(patch_rect(image, rect, op))));
+    return crop(image, patch_rect(image, rect, op));
 }
 
 Image transform(const Image& patch, int core_x, int core_y, int w, int h,
@@ -403,6 +410,13 @@ bool recv_result(int fd, Result& result) {
 }
 
 int worker_main(int fd) {
+    // The socketpair was created by the coordinator before posix_spawn(). Its
+    // peer credentials still identify that parent even if it died before exec.
+    ucred coordinator{};
+    socklen_t size = sizeof(coordinator);
+    if (getsockopt(fd, SOL_SOCKET, SO_PEERCRED, &coordinator, &size) != 0 ||
+        prctl(PR_SET_PDEATHSIG, SIGKILL) != 0 || getppid() != coordinator.pid)
+        return 1;
     cv::setNumThreads(1);
     Work work;
     while (recv_work(fd, work)) {

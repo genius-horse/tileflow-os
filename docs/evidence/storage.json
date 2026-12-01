@@ -1,0 +1,116 @@
+{
+  "recorded_on": "2026-12-01",
+  "permissions": {
+    "anonymous": 401,
+    "user": 403,
+    "admin": 200,
+    "restored_other_owner": 404
+  },
+  "job_tree": {
+    "path": "/jobs/1",
+    "children": [
+      "final.png",
+      "meta.json",
+      "source",
+      "tiles"
+    ],
+    "tile_count": 6
+  },
+  "layout": {
+    "block_size": 4096,
+    "blocks": 4096,
+    "inode_start": 1,
+    "bitmap_start": 129,
+    "data_start": 130,
+    "buckets_checked": 95,
+    "used_data_blocks": 305,
+    "inode": 4,
+    "file_bytes": 395968,
+    "file_blocks": 97,
+    "checked_physical_pointers": [
+      133,
+      134,
+      135,
+      136,
+      137,
+      138,
+      139,
+      140,
+      141,
+      142,
+      143,
+      144,
+      146,
+      147,
+      148,
+      149,
+      150,
+      151,
+      152,
+      153,
+      154,
+      155,
+      156,
+      157,
+      158,
+      159,
+      160,
+      161,
+      162,
+      163,
+      164,
+      165
+    ]
+  },
+  "cache": {
+    "block_bytes": 4096,
+    "trace": [
+      0,
+      1,
+      0,
+      1,
+      2,
+      0,
+      3,
+      0,
+      1,
+      0,
+      1,
+      2
+    ],
+    "trials": [
+      {
+        "capacity": 0,
+        "hits": 0,
+        "misses": 12
+      },
+      {
+        "capacity": 1,
+        "hits": 0,
+        "misses": 12
+      },
+      {
+        "capacity": 2,
+        "hits": 5,
+        "misses": 7
+      },
+      {
+        "capacity": 4,
+        "hits": 8,
+        "misses": 4
+      }
+    ]
+  },
+  "backup_restore": {
+    "image_bytes": 16777216,
+    "source_sha256": "a2215b3c1216728d0f845a5a0d0aecdefea3136ac80085418a9a7036d32e3bba",
+    "backup_sha256": "a2215b3c1216728d0f845a5a0d0aecdefea3136ac80085418a9a7036d32e3bba",
+    "restored_sha256": "a2215b3c1216728d0f845a5a0d0aecdefea3136ac80085418a9a7036d32e3bba",
+    "source_png_sha256": "ea22d1f087d9dd99929c6700b581074c14100f10561c3b53eb30c6923ffbef4d",
+    "restored_png_sha256": "ea22d1f087d9dd99929c6700b581074c14100f10561c3b53eb30c6923ffbef4d",
+    "live_backup_exit_code": 1,
+    "existing_destination_exit_code": 1,
+    "restored_job_path": "/jobs/1",
+    "serial_different_pixels": 0
+  }
+}

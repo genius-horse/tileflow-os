@@ -2,69 +2,69 @@
   "busy_workers": [
     {
       "job": 1,
-      "pid": 232653,
+      "pid": 3893144,
       "slot": 1,
       "tile": 0,
       "attempt": 1,
-      "start": 1795690874123
+      "start": 1796137924787
     },
     {
       "job": 1,
-      "pid": 232654,
+      "pid": 3893145,
       "slot": 2,
       "tile": 1,
       "attempt": 2,
-      "start": 1795690874124
+      "start": 1796137924813
     },
     {
       "job": 1,
-      "pid": 232655,
+      "pid": 3893146,
       "slot": 3,
       "tile": 2,
       "attempt": 3,
-      "start": 1795690874124
+      "start": 1796137924839
     },
     {
       "job": 1,
-      "pid": 232656,
+      "pid": 3893147,
       "slot": 4,
       "tile": 3,
       "attempt": 4,
-      "start": 1795690874124
+      "start": 1796137924864
     }
   ],
   "overlap_workers": [
     {
-      "job": 1,
-      "pid": 232653,
-      "slot": 1,
-      "tile": 4,
-      "attempt": 6,
-      "start": 1795690874730
-    },
-    {
       "job": 3,
-      "pid": 232654,
-      "slot": 2,
+      "pid": 3893144,
+      "slot": 1,
       "tile": 0,
       "attempt": 5,
-      "start": 1795690874726
+      "start": 1796137925469
     },
     {
       "job": 1,
-      "pid": 232655,
+      "pid": 3893145,
+      "slot": 2,
+      "tile": 1,
+      "attempt": 2,
+      "start": 1796137924813
+    },
+    {
+      "job": 1,
+      "pid": 3893146,
       "slot": 3,
-      "tile": 5,
-      "attempt": 7,
-      "start": 1795690874730
+      "tile": 2,
+      "attempt": 3,
+      "start": 1796137924839
     },
     {
       "job": 1,
-      "pid": 232656,
+      "pid": 3893147,
       "slot": 4,
-      "tile": 6,
-      "attempt": 8,
-      "start": 1795690874730
+      "tile": 3,
+      "attempt": 4,
+      "start": 1796137924864
     }
   ],
   "normal_queue_before_high": [
@@ -220,76 +220,88 @@
     "pid": 0,
     "seq": 11,
     "tile": 0,
-    "time": 1795690874154,
+    "time": 1796137925166,
     "type": "submitted"
   },
   "dispatch_after_high": {
     "attempt": 5,
     "job": 3,
     "message": "已派发图块",
-    "pid": 232654,
+    "pid": 3893144,
+    "policy": "priority",
+    "priority": "high",
+    "queue_before": {
+      "high": 1,
+      "normal": 36
+    },
     "seq": 13,
     "tile": 0,
-    "time": 1795690874726,
+    "time": 1796137925494,
     "type": "dispatch"
   },
   "recovery": {
     "admin_stop": {
       "exit": {
-        "attempt": 6,
+        "attempt": 8,
         "job": 1,
         "message": "管理员已终止进程 (SIGKILL)",
-        "pid": 232653,
+        "pid": 3893147,
         "seq": 20,
-        "tile": 4,
-        "time": 1795690874747,
+        "tile": 6,
+        "time": 1796137925755,
         "type": "worker_exit"
       },
       "requeue": {
-        "attempt": 6,
+        "attempt": 8,
         "job": 1,
         "message": "图块按原优先级重新入队",
-        "pid": 232653,
+        "pid": 3893147,
         "seq": 21,
-        "tile": 4,
-        "time": 1795690874747,
+        "tile": 6,
+        "time": 1796137925755,
         "type": "requeue"
       },
       "retry": {
         "attempt": 42,
         "job": 1,
         "message": "已派发图块",
-        "pid": 232722,
+        "pid": 3893258,
+        "policy": "priority",
+        "priority": "normal",
+        "queue_before": {
+          "high": 0,
+          "normal": 2
+        },
         "seq": 92,
-        "tile": 4,
-        "time": 1795690879622,
+        "tile": 6,
+        "time": 1796137931312,
         "type": "dispatch"
       },
       "commit": {
         "attempt": 42,
         "job": 1,
         "message": "图块已写入磁盘镜像",
-        "pid": 232722,
+        "pid": 3893258,
         "seq": 98,
-        "tile": 4,
-        "time": 1795690880223,
+        "tile": 6,
+        "time": 1796137931955,
         "type": "commit"
       },
       "attempts": [
         {
-          "attempt": 6,
-          "end": 1795690874747,
+          "attempt": 8,
+          "end": 1796137925755,
           "error": "管理员已终止进程 (SIGKILL)",
-          "pid": 232653,
-          "start": 1795690874730,
+          "pid": 3893147,
+          "start": 1796137925705,
           "status": "failed"
         },
         {
           "attempt": 42,
-          "end": 1795690880223,
+          "end": 1796137931928,
           "error": "",
-          "pid": 232722,
-          "start": 1795690879622,
+          "pid": 3893258,
+          "start": 1796137931285,
           "status": "done"
         }
       ]
@@ -299,57 +311,63 @@
         "attempt": 9,
         "job": 1,
         "message": "进程退出，信号 9",
-        "pid": 232720,
+        "pid": 3893247,
         "seq": 24,
         "tile": 7,
-        "time": 1795690874790,
+        "time": 1796137925826,
         "type": "worker_exit"
       },
       "requeue": {
         "attempt": 9,
         "job": 1,
         "message": "图块按原优先级重新入队",
-        "pid": 232720,
+        "pid": 3893247,
         "seq": 25,
         "tile": 7,
-        "time": 1795690874790,
+        "time": 1796137925826,
         "type": "requeue"
       },
       "retry": {
         "attempt": 43,
         "job": 1,
         "message": "已派发图块",
-        "pid": 232654,
+        "pid": 3893144,
+        "policy": "priority",
+        "priority": "normal",
+        "queue_before": {
+          "high": 0,
+          "normal": 1
+        },
         "seq": 94,
         "tile": 7,
-        "time": 1795690880139,
+        "time": 1796137931671,
         "type": "dispatch"
       },
       "commit": {
         "attempt": 43,
         "job": 1,
         "message": "图块已写入磁盘镜像",
-        "pid": 232654,
+        "pid": 3893144,
         "seq": 99,
         "tile": 7,
-        "time": 1795690880740,
+        "time": 1796137932302,
         "type": "commit"
       },
       "attempts": [
         {
           "attempt": 9,
-          "end": 1795690874790,
+          "end": 1796137925826,
           "error": "进程退出，信号 9",
-          "pid": 232720,
-          "start": 1795690874747,
+          "pid": 3893247,
+          "start": 1796137925781,
           "status": "failed"
         },
         {
           "attempt": 43,
-          "end": 1795690880739,
+          "end": 1796137932272,
           "error": "",
-          "pid": 232654,
-          "start": 1795690880139,
+          "pid": 3893144,
+          "start": 1796137931646,
           "status": "done"
         }
       ]
@@ -384,40 +402,40 @@
       "attempt": 0,
       "job": 0,
       "message": "工作进程已启动",
-      "pid": 232653,
+      "pid": 3893144,
       "seq": 1,
       "tile": 0,
-      "time": 1795690874092,
+      "time": 1796137924621,
       "type": "worker_spawn"
     },
     {
       "attempt": 0,
       "job": 0,
       "message": "工作进程已启动",
-      "pid": 232654,
+      "pid": 3893145,
       "seq": 2,
       "tile": 0,
-      "time": 1795690874093,
+      "time": 1796137924621,
       "type": "worker_spawn"
     },
     {
       "attempt": 0,
       "job": 0,
       "message": "工作进程已启动",
-      "pid": 232655,
+      "pid": 3893146,
       "seq": 3,
       "tile": 0,
-      "time": 1795690874093,
+      "time": 1796137924621,
       "type": "worker_spawn"
     },
     {
       "attempt": 0,
       "job": 0,
       "message": "工作进程已启动",
-      "pid": 232656,
+      "pid": 3893147,
       "seq": 4,
       "tile": 0,
-      "time": 1795690874093,
+      "time": 1796137924621,
       "type": "worker_spawn"
     },
     {
@@ -427,47 +445,71 @@
       "pid": 0,
       "seq": 5,
       "tile": 0,
-      "time": 1795690874114,
+      "time": 1796137924787,
       "type": "submitted"
     },
     {
       "attempt": 1,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232653,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 20
+      },
       "seq": 6,
       "tile": 0,
-      "time": 1795690874124,
+      "time": 1796137924813,
       "type": "dispatch"
     },
     {
       "attempt": 2,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 19
+      },
       "seq": 7,
       "tile": 1,
-      "time": 1795690874124,
+      "time": 1796137924839,
       "type": "dispatch"
     },
     {
       "attempt": 3,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 18
+      },
       "seq": 8,
       "tile": 2,
-      "time": 1795690874124,
+      "time": 1796137924864,
       "type": "dispatch"
     },
     {
       "attempt": 4,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893147,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 17
+      },
       "seq": 9,
       "tile": 3,
-      "time": 1795690874124,
+      "time": 1796137924890,
       "type": "dispatch"
     },
     {
@@ -477,7 +519,7 @@
       "pid": 0,
       "seq": 10,
       "tile": 0,
-      "time": 1795690874153,
+      "time": 1796137925035,
       "type": "submitted"
     },
     {
@@ -487,177 +529,213 @@
       "pid": 0,
       "seq": 11,
       "tile": 0,
-      "time": 1795690874154,
+      "time": 1796137925166,
       "type": "submitted"
     },
     {
-      "attempt": 2,
+      "attempt": 1,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 12,
-      "tile": 1,
-      "time": 1795690874726,
+      "tile": 0,
+      "time": 1796137925443,
       "type": "commit"
     },
     {
       "attempt": 5,
       "job": 3,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "high",
+      "queue_before": {
+        "high": 1,
+        "normal": 36
+      },
       "seq": 13,
       "tile": 0,
-      "time": 1795690874726,
+      "time": 1796137925494,
       "type": "dispatch"
     },
     {
-      "attempt": 1,
+      "attempt": 2,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232653,
+      "pid": 3893145,
       "seq": 14,
-      "tile": 0,
-      "time": 1795690874727,
+      "tile": 1,
+      "time": 1796137925521,
       "type": "commit"
     },
     {
       "attempt": 3,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893146,
       "seq": 15,
       "tile": 2,
-      "time": 1795690874729,
+      "time": 1796137925577,
       "type": "commit"
     },
     {
       "attempt": 4,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893147,
       "seq": 16,
       "tile": 3,
-      "time": 1795690874730,
+      "time": 1796137925629,
       "type": "commit"
     },
     {
       "attempt": 6,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232653,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 36
+      },
       "seq": 17,
       "tile": 4,
-      "time": 1795690874730,
+      "time": 1796137925680,
       "type": "dispatch"
     },
     {
       "attempt": 7,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 35
+      },
       "seq": 18,
       "tile": 5,
-      "time": 1795690874730,
+      "time": 1796137925705,
       "type": "dispatch"
     },
     {
       "attempt": 8,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893147,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 34
+      },
       "seq": 19,
       "tile": 6,
-      "time": 1795690874730,
+      "time": 1796137925732,
       "type": "dispatch"
     },
     {
-      "attempt": 6,
+      "attempt": 8,
       "job": 1,
       "message": "管理员已终止进程 (SIGKILL)",
-      "pid": 232653,
+      "pid": 3893147,
       "seq": 20,
-      "tile": 4,
-      "time": 1795690874747,
+      "tile": 6,
+      "time": 1796137925755,
       "type": "worker_exit"
     },
     {
-      "attempt": 6,
+      "attempt": 8,
       "job": 1,
       "message": "图块按原优先级重新入队",
-      "pid": 232653,
+      "pid": 3893147,
       "seq": 21,
-      "tile": 4,
-      "time": 1795690874747,
+      "tile": 6,
+      "time": 1796137925755,
       "type": "requeue"
     },
     {
       "attempt": 0,
       "job": 0,
       "message": "工作进程已启动",
-      "pid": 232720,
+      "pid": 3893247,
       "seq": 22,
       "tile": 0,
-      "time": 1795690874747,
+      "time": 1796137925781,
       "type": "worker_spawn"
     },
     {
       "attempt": 9,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232720,
+      "pid": 3893247,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 34
+      },
       "seq": 23,
       "tile": 7,
-      "time": 1795690874747,
+      "time": 1796137925806,
       "type": "dispatch"
     },
     {
       "attempt": 9,
       "job": 1,
       "message": "进程退出，信号 9",
-      "pid": 232720,
+      "pid": 3893247,
       "seq": 24,
       "tile": 7,
-      "time": 1795690874790,
+      "time": 1796137925826,
       "type": "worker_exit"
     },
     {
       "attempt": 9,
       "job": 1,
       "message": "图块按原优先级重新入队",
-      "pid": 232720,
+      "pid": 3893247,
       "seq": 25,
       "tile": 7,
-      "time": 1795690874790,
+      "time": 1796137925826,
       "type": "requeue"
     },
     {
       "attempt": 0,
       "job": 0,
       "message": "工作进程已启动",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 26,
       "tile": 0,
-      "time": 1795690874790,
+      "time": 1796137925851,
       "type": "worker_spawn"
     },
     {
       "attempt": 10,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 34
+      },
       "seq": 27,
       "tile": 8,
-      "time": 1795690874790,
+      "time": 1796137925877,
       "type": "dispatch"
     },
     {
       "attempt": 5,
       "job": 3,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 28,
       "tile": 0,
-      "time": 1795690875327,
+      "time": 1796137926124,
       "type": "commit"
     },
     {
@@ -667,677 +745,875 @@
       "pid": 0,
       "seq": 29,
       "tile": 0,
-      "time": 1795690875327,
+      "time": 1796137926177,
       "type": "job_done"
     },
     {
       "attempt": 11,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 33
+      },
       "seq": 30,
       "tile": 9,
-      "time": 1795690875327,
+      "time": 1796137926229,
+      "type": "dispatch"
+    },
+    {
+      "attempt": 6,
+      "job": 1,
+      "message": "图块已写入磁盘镜像",
+      "pid": 3893145,
+      "seq": 31,
+      "tile": 4,
+      "time": 1796137926306,
+      "type": "commit"
+    },
+    {
+      "attempt": 12,
+      "job": 1,
+      "message": "已派发图块",
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 32
+      },
+      "seq": 32,
+      "tile": 10,
+      "time": 1796137926358,
       "type": "dispatch"
     },
     {
       "attempt": 7,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
-      "seq": 31,
-      "tile": 5,
-      "time": 1795690875332,
-      "type": "commit"
-    },
-    {
-      "attempt": 8,
-      "job": 1,
-      "message": "图块已写入磁盘镜像",
-      "pid": 232656,
-      "seq": 32,
-      "tile": 6,
-      "time": 1795690875333,
-      "type": "commit"
-    },
-    {
-      "attempt": 12,
-      "job": 1,
-      "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893146,
       "seq": 33,
-      "tile": 10,
-      "time": 1795690875333,
-      "type": "dispatch"
+      "tile": 5,
+      "time": 1796137926385,
+      "type": "commit"
     },
     {
       "attempt": 13,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 31
+      },
       "seq": 34,
       "tile": 11,
-      "time": 1795690875333,
+      "time": 1796137926435,
       "type": "dispatch"
     },
     {
       "attempt": 10,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 35,
       "tile": 8,
-      "time": 1795690875412,
+      "time": 1796137926505,
       "type": "commit"
     },
     {
       "attempt": 14,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 30
+      },
       "seq": 36,
       "tile": 12,
-      "time": 1795690875412,
+      "time": 1796137926556,
       "type": "dispatch"
     },
     {
       "attempt": 11,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 37,
       "tile": 9,
-      "time": 1795690875928,
+      "time": 1796137926856,
       "type": "commit"
     },
     {
       "attempt": 15,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 29
+      },
       "seq": 38,
       "tile": 13,
-      "time": 1795690875928,
+      "time": 1796137926907,
       "type": "dispatch"
     },
     {
       "attempt": 12,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 39,
       "tile": 10,
-      "time": 1795690875935,
+      "time": 1796137926986,
       "type": "commit"
     },
     {
       "attempt": 16,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 28
+      },
       "seq": 40,
       "tile": 14,
-      "time": 1795690875935,
+      "time": 1796137927037,
       "type": "dispatch"
     },
     {
       "attempt": 13,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 41,
       "tile": 11,
-      "time": 1795690875937,
+      "time": 1796137927063,
       "type": "commit"
     },
     {
       "attempt": 17,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 27
+      },
       "seq": 42,
       "tile": 15,
-      "time": 1795690875937,
+      "time": 1796137927114,
       "type": "dispatch"
     },
     {
       "attempt": 14,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 43,
       "tile": 12,
-      "time": 1795690876014,
+      "time": 1796137927183,
       "type": "commit"
     },
     {
       "attempt": 18,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 26
+      },
       "seq": 44,
       "tile": 16,
-      "time": 1795690876014,
+      "time": 1796137927234,
       "type": "dispatch"
     },
     {
       "attempt": 15,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 45,
       "tile": 13,
-      "time": 1795690876530,
+      "time": 1796137927536,
       "type": "commit"
     },
     {
       "attempt": 19,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 25
+      },
       "seq": 46,
       "tile": 17,
-      "time": 1795690876530,
+      "time": 1796137927586,
       "type": "dispatch"
     },
     {
       "attempt": 16,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 47,
       "tile": 14,
-      "time": 1795690876536,
+      "time": 1796137927662,
       "type": "commit"
     },
     {
       "attempt": 20,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 24
+      },
       "seq": 48,
       "tile": 18,
-      "time": 1795690876536,
+      "time": 1796137927713,
       "type": "dispatch"
     },
     {
       "attempt": 17,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 49,
       "tile": 15,
-      "time": 1795690876537,
+      "time": 1796137927740,
       "type": "commit"
     },
     {
       "attempt": 21,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 23
+      },
       "seq": 50,
       "tile": 19,
-      "time": 1795690876537,
+      "time": 1796137927790,
       "type": "dispatch"
     },
     {
       "attempt": 18,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 51,
       "tile": 16,
-      "time": 1795690876614,
+      "time": 1796137927860,
       "type": "commit"
     },
     {
       "attempt": 22,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 22
+      },
       "seq": 52,
       "tile": 0,
-      "time": 1795690876614,
+      "time": 1796137927910,
       "type": "dispatch"
     },
     {
       "attempt": 19,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 53,
       "tile": 17,
-      "time": 1795690877131,
+      "time": 1796137928212,
       "type": "commit"
     },
     {
       "attempt": 23,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 21
+      },
       "seq": 54,
       "tile": 1,
-      "time": 1795690877131,
+      "time": 1796137928262,
       "type": "dispatch"
     },
     {
       "attempt": 20,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 55,
       "tile": 18,
-      "time": 1795690877136,
+      "time": 1796137928338,
       "type": "commit"
     },
     {
       "attempt": 24,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 20
+      },
       "seq": 56,
       "tile": 2,
-      "time": 1795690877136,
+      "time": 1796137928388,
       "type": "dispatch"
     },
     {
       "attempt": 21,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 57,
       "tile": 19,
-      "time": 1795690877137,
+      "time": 1796137928416,
       "type": "commit"
     },
     {
       "attempt": 25,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 19
+      },
       "seq": 58,
       "tile": 3,
-      "time": 1795690877137,
+      "time": 1796137928466,
       "type": "dispatch"
     },
     {
       "attempt": 22,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 59,
       "tile": 0,
-      "time": 1795690877216,
+      "time": 1796137928537,
       "type": "commit"
     },
     {
       "attempt": 26,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 18
+      },
       "seq": 60,
       "tile": 4,
-      "time": 1795690877216,
+      "time": 1796137928589,
       "type": "dispatch"
     },
     {
       "attempt": 23,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 61,
       "tile": 1,
-      "time": 1795690877732,
+      "time": 1796137928892,
       "type": "commit"
     },
     {
       "attempt": 27,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 17
+      },
       "seq": 62,
       "tile": 5,
-      "time": 1795690877733,
+      "time": 1796137928942,
       "type": "dispatch"
     },
     {
       "attempt": 24,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 63,
       "tile": 2,
-      "time": 1795690877738,
+      "time": 1796137929017,
       "type": "commit"
     },
     {
       "attempt": 28,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 16
+      },
       "seq": 64,
       "tile": 6,
-      "time": 1795690877738,
+      "time": 1796137929067,
       "type": "dispatch"
     },
     {
       "attempt": 25,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 65,
       "tile": 3,
-      "time": 1795690877739,
+      "time": 1796137929095,
       "type": "commit"
     },
     {
       "attempt": 29,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 15
+      },
       "seq": 66,
       "tile": 7,
-      "time": 1795690877739,
+      "time": 1796137929146,
       "type": "dispatch"
     },
     {
       "attempt": 26,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 67,
       "tile": 4,
-      "time": 1795690877816,
+      "time": 1796137929214,
       "type": "commit"
     },
     {
       "attempt": 30,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 14
+      },
       "seq": 68,
       "tile": 8,
-      "time": 1795690877817,
+      "time": 1796137929264,
       "type": "dispatch"
     },
     {
       "attempt": 27,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 69,
       "tile": 5,
-      "time": 1795690878335,
+      "time": 1796137929572,
       "type": "commit"
     },
     {
       "attempt": 31,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 13
+      },
       "seq": 70,
       "tile": 9,
-      "time": 1795690878335,
+      "time": 1796137929622,
       "type": "dispatch"
     },
     {
       "attempt": 28,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 71,
       "tile": 6,
-      "time": 1795690878340,
+      "time": 1796137929695,
       "type": "commit"
     },
     {
       "attempt": 32,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 12
+      },
       "seq": 72,
       "tile": 10,
-      "time": 1795690878340,
+      "time": 1796137929745,
       "type": "dispatch"
     },
     {
       "attempt": 29,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 73,
       "tile": 7,
-      "time": 1795690878343,
+      "time": 1796137929774,
       "type": "commit"
     },
     {
       "attempt": 33,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 11
+      },
       "seq": 74,
       "tile": 11,
-      "time": 1795690878343,
+      "time": 1796137929824,
       "type": "dispatch"
     },
     {
       "attempt": 30,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 75,
       "tile": 8,
-      "time": 1795690878419,
+      "time": 1796137929891,
       "type": "commit"
     },
     {
       "attempt": 34,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 10
+      },
       "seq": 76,
       "tile": 12,
-      "time": 1795690878419,
+      "time": 1796137929947,
       "type": "dispatch"
     },
     {
       "attempt": 31,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 77,
       "tile": 9,
-      "time": 1795690878935,
+      "time": 1796137930248,
       "type": "commit"
     },
     {
       "attempt": 35,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 9
+      },
       "seq": 78,
       "tile": 13,
-      "time": 1795690878936,
+      "time": 1796137930303,
       "type": "dispatch"
     },
     {
       "attempt": 32,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 79,
       "tile": 10,
-      "time": 1795690878943,
+      "time": 1796137930374,
       "type": "commit"
     },
     {
       "attempt": 36,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 8
+      },
       "seq": 80,
       "tile": 14,
-      "time": 1795690878943,
+      "time": 1796137930425,
       "type": "dispatch"
     },
     {
       "attempt": 33,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 81,
       "tile": 11,
-      "time": 1795690878945,
+      "time": 1796137930453,
       "type": "commit"
     },
     {
       "attempt": 37,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 7
+      },
       "seq": 82,
       "tile": 15,
-      "time": 1795690878945,
+      "time": 1796137930504,
       "type": "dispatch"
     },
     {
       "attempt": 34,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 83,
       "tile": 12,
-      "time": 1795690879022,
+      "time": 1796137930575,
       "type": "commit"
     },
     {
       "attempt": 38,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 6
+      },
       "seq": 84,
       "tile": 16,
-      "time": 1795690879022,
+      "time": 1796137930631,
       "type": "dispatch"
     },
     {
       "attempt": 35,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 85,
       "tile": 13,
-      "time": 1795690879538,
+      "time": 1796137930934,
       "type": "commit"
     },
     {
       "attempt": 39,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 5
+      },
       "seq": 86,
       "tile": 17,
-      "time": 1795690879538,
+      "time": 1796137930990,
       "type": "dispatch"
     },
     {
       "attempt": 36,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 87,
       "tile": 14,
-      "time": 1795690879543,
+      "time": 1796137931050,
       "type": "commit"
     },
     {
       "attempt": 40,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232655,
+      "pid": 3893145,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 4
+      },
       "seq": 88,
       "tile": 18,
-      "time": 1795690879543,
+      "time": 1796137931101,
       "type": "dispatch"
     },
     {
       "attempt": 37,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 89,
       "tile": 15,
-      "time": 1795690879545,
+      "time": 1796137931130,
       "type": "commit"
     },
     {
       "attempt": 41,
       "job": 2,
       "message": "已派发图块",
-      "pid": 232656,
+      "pid": 3893146,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 3
+      },
       "seq": 90,
       "tile": 19,
-      "time": 1795690879545,
+      "time": 1796137931180,
       "type": "dispatch"
     },
     {
       "attempt": 38,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 91,
       "tile": 16,
-      "time": 1795690879622,
+      "time": 1796137931258,
       "type": "commit"
     },
     {
       "attempt": 42,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232722,
+      "pid": 3893258,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 2
+      },
       "seq": 92,
-      "tile": 4,
-      "time": 1795690879622,
+      "tile": 6,
+      "time": 1796137931312,
       "type": "dispatch"
     },
     {
       "attempt": 39,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 93,
       "tile": 17,
-      "time": 1795690880138,
+      "time": 1796137931619,
       "type": "commit"
     },
     {
       "attempt": 43,
       "job": 1,
       "message": "已派发图块",
-      "pid": 232654,
+      "pid": 3893144,
+      "policy": "priority",
+      "priority": "normal",
+      "queue_before": {
+        "high": 0,
+        "normal": 1
+      },
       "seq": 94,
       "tile": 7,
-      "time": 1795690880139,
+      "time": 1796137931671,
       "type": "dispatch"
     },
     {
       "attempt": 40,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232655,
+      "pid": 3893145,
       "seq": 95,
       "tile": 18,
-      "time": 1795690880144,
+      "time": 1796137931728,
       "type": "commit"
     },
     {
       "attempt": 41,
       "job": 2,
       "message": "图块已写入磁盘镜像",
-      "pid": 232656,
+      "pid": 3893146,
       "seq": 96,
       "tile": 19,
-      "time": 1795690880146,
+      "time": 1796137931808,
       "type": "commit"
     },
     {
@@ -1347,27 +1623,27 @@
       "pid": 0,
       "seq": 97,
       "tile": 0,
-      "time": 1795690880178,
+      "time": 1796137931901,
       "type": "job_done"
     },
     {
       "attempt": 42,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232722,
+      "pid": 3893258,
       "seq": 98,
-      "tile": 4,
-      "time": 1795690880223,
+      "tile": 6,
+      "time": 1796137931955,
       "type": "commit"
     },
     {
       "attempt": 43,
       "job": 1,
       "message": "图块已写入磁盘镜像",
-      "pid": 232654,
+      "pid": 3893144,
       "seq": 99,
       "tile": 7,
-      "time": 1795690880740,
+      "time": 1796137932302,
       "type": "commit"
     },
     {
@@ -1377,7 +1653,7 @@
       "pid": 0,
       "seq": 100,
       "tile": 0,
-      "time": 1795690880759,
+      "time": 1796137932381,
       "type": "job_done"
     }
   ]

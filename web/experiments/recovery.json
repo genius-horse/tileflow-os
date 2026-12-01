@@ -1,0 +1,10 @@
+{
+  "recorded_on": "2026-12-01",
+  "retained": 4,
+  "missing": 16,
+  "recomputed_retained": 0,
+  "different_pixels": 0,
+  "restored_job_path": "/jobs/1",
+  "same_image": true,
+  "same_png": true
+}

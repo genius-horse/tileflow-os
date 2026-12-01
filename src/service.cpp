@@ -1,4 +1,6 @@
 #include "service.hpp"
+#include "seams.hpp"
+#include "storage_cli.hpp"
 #include "tileflow/disk.hpp"
 #include "tileflow/worker.hpp"
 #include <cpp-httplib/httplib.h>
@@ -103,6 +105,8 @@ struct Job {
     std::int64_t submitted = 0, finished = 0;
     int width = 0, height = 0;
     std::size_t completed = 0;
+    Json recovery = nullptr;
+    bool uses_run_marker = false;
     Image image;
     std::vector<Tile> tiles;
 };
@@ -127,13 +131,15 @@ Json describe(const Job& job) {
     return {{"id", job.id}, {"owner", job.owner}, {"name", job.name}, {"op", job.op},
             {"priority", job.priority}, {"status", job.status}, {"width", job.width}, {"height", job.height},
             {"done", job.completed}, {"total", job.tiles.size()}, {"error", job.error},
-            {"submitted", job.submitted}, {"finished", job.finished}, {"tiles", std::move(tiles)}};
+            {"submitted", job.submitted}, {"finished", job.finished}, {"recovery", job.recovery},
+            {"tiles", std::move(tiles)}};
 }
 
 class Scheduler {
 public:
     explicit Scheduler(Config options) :
-        options_(std::move(options)), disk_(options_.disk, std::size_t(options_.disk_mib) * 1024 * 1024),
+        options_(std::move(options)),
+        disk_(options_.disk, std::size_t(options_.disk_mib) * 1024 * 1024, options_.cache_blocks),
         slots_(options_.workers) {
         disk_.mkdir("/jobs");
         restore();
@@ -233,9 +239,12 @@ public:
             disk_.mkdir(path);
             disk_.mkdir(path + "/tiles");
             disk_.put(path + "/source", input);
+            // Removing this preallocated file can record failure even on a full image.
+            disk_.put(path + "/active", Bytes(4096));
+            job.uses_run_marker = true;
             persist(job);
         } catch (const std::exception& e) {
-            for (const auto& suffix : {"/meta.json", "/source", "/tiles", ""}) {
+            for (const auto& suffix : {"/meta.json", "/active", "/source", "/tiles", ""}) {
                 try { if (disk_.exists(path + suffix)) disk_.remove(path + suffix); }
                 catch (const std::exception&) {}
             }
@@ -258,7 +267,10 @@ public:
         for (const auto& item : events_) {
             if (item.at("seq").get<Id>() <= since) continue;
             const auto id = item.at("job").get<Id>();
-            if (admin || (id && jobs_.at(id).owner == user.username)) log.push_back(item);
+            if (admin || (id && jobs_.at(id).owner == user.username)) {
+                log.push_back(item);
+                if (!admin) log.back().erase("queue_before");
+            }
         }
         Json queues = {{"high", Json::array()}, {"normal", Json::array()}};
         Json storage = nullptr;
@@ -273,25 +285,110 @@ public:
             for (const auto& item : normal_) queues["normal"].push_back({{"job", item.job}, {"tile", item.tile}});
             const auto st = disk_.stats();
             storage = {{"total_blocks", st.total_blocks}, {"free_blocks", st.free_blocks},
-                       {"total_inodes", st.total_inodes}, {"free_inodes", st.free_inodes}};
+                       {"total_inodes", st.total_inodes}, {"free_inodes", st.free_inodes},
+                       {"cache_capacity", st.cache_capacity}, {"cache_hits", st.cache_hits},
+                       {"cache_misses", st.cache_misses}};
         }
         return {{"user", {{"username", user.username}, {"role", user.role}}}, {"jobs", std::move(jobs)},
                 {"workers", std::move(workers)}, {"queues", std::move(queues)}, {"disk", std::move(storage)},
-                {"events", std::move(log)}, {"last_seq", next_event_ - 1},
+                {"events", std::move(log)}, {"last_seq", next_event_ - 1}, {"server_time", timestamp()},
                 {"policy", options_.fifo ? "fifo" : "priority"}, {"demo_delay_ms", options_.delay_ms}};
     }
 
     Bytes file(const Account& user, Id id, const std::string& kind, std::size_t index = 0) {
         std::lock_guard lock(mutex_);
-        const auto it = jobs_.find(id);
-        if (it == jobs_.end() || (user.role != "admin" && it->second.owner != user.username))
-            throw HttpError(404, "找不到作业");
-        const auto& job = it->second;
+        const auto& job = visible_job(user, id);
         if (kind == "source") return disk_.read(base(id) + "/source");
         if (kind == "result" && job.status == "done") return disk_.read(base(id) + "/final.png");
         if (kind == "tile" && index < job.tiles.size() && job.tiles[index].status == "done")
             return disk_.read(tile_path(id, index));
         throw HttpError(404, "图像尚不可用");
+    }
+
+    Json verify(const Account& user, Id id) {
+        std::string operation;
+        {
+            std::lock_guard lock(mutex_);
+            const auto& job = visible_job(user, id);
+            if (job.status != "done") throw HttpError(409, "请等作业完成后再核验");
+            operation = job.op;
+        }
+        // Completed files are immutable and Disk serializes each read internally.
+        const auto input = decode(disk_.read(base(id) + "/source"));
+        const auto reference = transform(input, 0, 0, input.width, input.height, operation);
+        const auto actual = decode(disk_.read(base(id) + "/final.png"));
+        const bool same_size = reference.width == actual.width && reference.height == actual.height;
+        Json result = {{"job", id}, {"op", operation}, {"width", reference.width}, {"height", reference.height},
+                       {"result_width", actual.width}, {"result_height", actual.height},
+                       {"dimensions_match", same_size}, {"total_pixels", reference.rgb.size() / 3},
+                       {"different_pixels", nullptr}, {"max_delta", nullptr}, {"equal", false}};
+        if (same_size) {
+            std::size_t different = 0;
+            int largest = 0;
+            for (std::size_t i = 0; i < reference.rgb.size(); i += 3) {
+                int delta = 0;
+                for (std::size_t c = i; c < i + 3; ++c)
+                    delta = std::max(delta, std::abs(int(reference.rgb[c]) - int(actual.rgb[c])));
+                different += delta != 0;
+                largest = std::max(largest, delta);
+            }
+            result["different_pixels"] = different;
+            result["max_delta"] = largest;
+            result["equal"] = different == 0;
+        }
+        return result;
+    }
+
+    Json seams(const Account& user, Id id) {
+        std::vector<Rect> tiles;
+        {
+            std::lock_guard lock(mutex_);
+            const auto& job = visible_job(user, id);
+            if (job.op != "blur") throw HttpError(400, "接缝实验仅支持高斯模糊作业");
+            if (job.status != "done") throw HttpError(409, "请等作业完成后再运行接缝实验");
+            tiles.reserve(job.tiles.size());
+            for (const auto& tile : job.tiles) tiles.push_back(tile.rect);
+        }
+        // Completed job files are immutable. Keep decoding and filtering off
+        // the scheduler lock and bound concurrent full-resolution analyses.
+        std::unique_lock experiment(seams_mutex_, std::try_to_lock);
+        if (!experiment.owns_lock()) throw HttpError(409, "另一项接缝实验正在运行");
+        const auto input = decode(disk_.read(base(id) + "/source"));
+        const auto actual = decode(disk_.read(base(id) + "/final.png"));
+        if (actual.width != input.width || actual.height != input.height)
+            throw HttpError(409, "保存的结果与原图尺寸不同");
+        auto result = compare_blur_seams(input, actual, tiles);
+        return {{"width", input.width}, {"height", input.height}, {"total_pixels", input.rgb.size() / 3},
+                {"actual_different", result.actual_different}, {"actual_max_delta", result.actual_max_delta},
+                {"without_halo_different", result.without_halo_different},
+                {"without_halo_max_delta", result.without_halo_max_delta},
+                {"heatmap_png_base64", std::move(result.heatmap_png_base64)}};
+    }
+
+    Json inspect(const Account& user, const std::string& path, std::size_t offset) {
+        if (user.role != "admin") throw HttpError(403, "需要管理员权限");
+        DiskInspection view;
+        try {
+            view = disk_.inspect(path, offset);
+        } catch (const std::system_error& e) {
+            if (e.code().value() == ENOENT || e.code().value() == ENOTDIR)
+                throw HttpError(404, "镜像内未找到此路径");
+            if (e.code().value() == EINVAL || e.code().value() == ENAMETOOLONG)
+                throw HttpError(400, "镜像路径无效");
+            throw;
+        }
+        const auto entry = [](const DiskEntry& file) -> Json {
+            return {{"name", file.name}, {"inode", file.inode}, {"bytes", file.bytes},
+                    {"directory", file.directory}};
+        };
+        Json children = Json::array(), buckets = Json::array();
+        for (const auto& child : view.children) children.push_back(entry(child));
+        for (const auto& b : view.occupancy) buckets.push_back({b.first, b.count, b.used});
+        return {{"target", entry(view.target)}, {"block_size", view.block_size}, {"blocks", view.blocks},
+                {"inode_start", view.inode_start}, {"bitmap_start", view.bitmap_start},
+                {"data_start", view.data_start}, {"file_blocks", view.file_blocks},
+                {"pointers", view.pointers}, {"occupancy", std::move(buckets)},
+                {"entry_count", view.entry_count}, {"children", std::move(children)}};
     }
 
     void terminate(const Account& user, pid_t pid) {
@@ -307,10 +404,29 @@ public:
     }
 
 private:
+    // The caller holds mutex_ while accessing the returned job.
+    const Job& visible_job(const Account& user, Id id) const {
+        const auto it = jobs_.find(id);
+        if (it == jobs_.end() || (user.role != "admin" && it->second.owner != user.username))
+            throw HttpError(404, "找不到作业");
+        return it->second;
+    }
+
     static bool active(const Job& job) { return job.status == "queued" || job.status == "running"; }
 
     void persist(const Job& job) {
-        disk_.put(base(job.id) + "/meta.json", bytes(serialize(describe(job))));
+        auto snapshot = describe(job);
+        snapshot["uses_run_marker"] = job.uses_run_marker;
+        disk_.put(base(job.id) + "/meta.json", bytes(serialize(snapshot)));
+    }
+
+    void release_marker(const Job& job) {
+        const auto path = base(job.id) + "/active";
+        try {
+            if (job.uses_run_marker && disk_.exists(path)) disk_.remove(path);
+        } catch (const std::exception& e) {
+            std::cerr << "Job " << job.id << " terminal marker: " << e.what() << '\n';
+        }
     }
 
     void checkpoint(const Job& job) {
@@ -323,7 +439,21 @@ private:
             if (folder.empty() || folder.find_first_not_of("0123456789") != std::string::npos) continue;
             const auto id = static_cast<Id>(std::stoull(folder));
             next_job_ = std::max(next_job_, id + 1);
-            if (!disk_.exists(base(id) + "/meta.json")) continue;
+            if (!disk_.exists(base(id) + "/meta.json")) {
+                // Submission publishes its manifest last. A crash before that point
+                // can leave the uploaded source occupying disk without an accepted job.
+                const auto path = base(id);
+                const auto remnants = disk_.list(path);
+                if (std::all_of(remnants.begin(), remnants.end(), [](const auto& name) {
+                        return name == "source" || name == "tiles" || name == "active";
+                    }) && (!disk_.exists(path + "/tiles") || disk_.list(path + "/tiles").empty())) {
+                    for (const auto& name : remnants) disk_.remove(path + "/" + name);
+                    disk_.remove(path);
+                } else {
+                    std::cerr << "Job " << id << " has files but no manifest; retained image data\n";
+                }
+                continue;
+            }
             const auto raw = disk_.read(base(id) + "/meta.json");
             const auto snapshot = Json::parse(raw);
             Job job;
@@ -338,33 +468,66 @@ private:
             job.finished = snapshot.at("finished");
             job.width = snapshot.at("width");
             job.height = snapshot.at("height");
+            job.recovery = snapshot.value("recovery", Json(nullptr));
+            job.uses_run_marker = snapshot.value("uses_run_marker", false);
+            const bool has_final = disk_.exists(base(id) + "/final.png");
+            if (job.uses_run_marker && active(job) && !has_final && !disk_.exists(base(id) + "/active")) {
+                job.status = "failed";
+                job.finished = timestamp();
+                job.error = "作业已在上次运行时终止，镜像未能保存最后的错误详情";
+            }
+            std::size_t interrupted = 0;
             for (const auto& record : snapshot.at("tiles")) {
                 Tile tile{{record.at("x"), record.at("y"), record.at("w"), record.at("h")}};
                 tile.attempts = record.at("attempts");
+                const bool committed = disk_.exists(tile_path(id, job.tiles.size()));
                 for (auto& attempt : tile.attempts) {
                     next_attempt_ = std::max(next_attempt_, attempt.at("attempt").get<Id>() + 1);
                     if (attempt.at("status") == "running") {
                         attempt["end"] = timestamp();
-                        attempt["status"] = "failed";
-                        attempt["error"] = "服务端已重新打开镜像";
+                        attempt["end_observed_on_restart"] = true;
+                        if (committed && &attempt == &tile.attempts.back()) {
+                            // The PNG transaction committed before the manifest checkpoint.
+                            attempt["status"] = "done";
+                        } else {
+                            attempt["status"] = "failed";
+                            attempt["reason"] = "server_restart";
+                            attempt["error"] = "服务重启时未发现该次派发的图块结果";
+                            ++interrupted;
+                        }
                     }
                 }
-                if (disk_.exists(tile_path(id, job.tiles.size()))) {
+                if (committed) {
                     tile.status = "done";
                     tile.pid = record.at("pid");
                     ++job.completed;
                 } else if (job.status == "failed") {
                     tile.status = "failed";
+                    tile.pid = record.at("pid");
                 }
                 job.tiles.push_back(std::move(tile));
             }
-            if (disk_.exists(base(id) + "/final.png")) {
+            if (active(job)) {
+                job.recovery = {{"time", timestamp()}, {"retained_tiles", job.completed},
+                                {"missing_tiles", job.tiles.size() - job.completed},
+                                {"interrupted_attempts", interrupted}};
+                event("job_recovered", id, 0, 0, 0, "已从镜像恢复进度，只调度缺少结果的图块");
+                events_.back().update(job.recovery);
+            }
+            if (has_final) {
                 job.status = "done";
                 if (!job.finished) job.finished = timestamp();
+                release_marker(job);
+                if (snapshot.at("status") != "done") checkpoint(job);
             } else if (active(job)) {
                 job.status = "queued";
                 if (job.completed == job.tiles.size()) finalize(job);
-                else job.image = decode(disk_.read(base(id) + "/source"));
+                else {
+                    try { job.image = decode(disk_.read(base(id) + "/source")); }
+                    catch (const std::exception& e) { mark_failed(job, std::string("读取原图失败: ") + e.what()); }
+                }
+            } else if (snapshot.at("status") != job.status || interrupted) {
+                checkpoint(job);
             }
             jobs_.emplace(id, std::move(job));
         }
@@ -405,18 +568,32 @@ private:
     void dispatch() {
         for (auto& slot : slots_) {
             if (slot.work || slot.pid <= 0 || !slot.fault.empty()) continue;
+            const auto high_count = high_.size(), normal_count = normal_.size();
             const auto item = next_item();
             if (!item) break;
             auto& job = jobs_.at(item->job);
             auto& tile = job.tiles.at(item->tile);
             const Id attempt = next_attempt_++;
-            slot.work = Assignment{*item, attempt};
             tile.status = "running";
             tile.pid = slot.pid;
             tile.attempts.push_back({{"attempt", attempt}, {"pid", slot.pid}, {"start", timestamp()},
                                      {"end", nullptr}, {"status", "running"}, {"error", ""}});
             job.status = "running";
+            try {
+                // A worker may execute only after its PID and attempt ID are durable.
+                persist(job);
+            } catch (const std::exception& e) {
+                tile.attempts.erase(tile.attempts.end() - 1);
+                tile.status = "failed";
+                tile.pid = 0;
+                mark_failed(job, std::string("无法记录下一次图块派发: ") + e.what());
+                continue;
+            }
+            slot.work = Assignment{*item, attempt};
             event("dispatch", job.id, item->tile, slot.pid, attempt, "已派发图块");
+            events_.back()["queue_before"] = {{"high", high_count}, {"normal", normal_count}};
+            events_.back()["policy"] = options_.fifo ? "fifo" : "priority";
+            events_.back()["priority"] = job.priority;
             if (!send_work(slot.fd, make_work(job.image, tile.rect, job.op, attempt, options_.delay_ms))) {
                 slot.fault = "派发失败，工作进程通信已关闭";
                 kill(slot.pid, SIGKILL);
@@ -425,6 +602,7 @@ private:
     }
 
     void mark_failed(Job& job, const std::string& message) {
+        release_marker(job);
         job.status = "failed";
         job.finished = timestamp();
         job.error = message;
@@ -443,6 +621,7 @@ private:
             for (std::size_t i = 0; i < job.tiles.size(); ++i)
                 paste(full, job.tiles[i].rect, decode(disk_.read(tile_path(job.id, i))));
             disk_.put(base(job.id) + "/final.png", encode(full));
+            release_marker(job);
             job.status = "done";
             job.finished = timestamp();
             job.image = Image{};
@@ -564,6 +743,7 @@ private:
     Disk disk_;
     std::vector<Slot> slots_;
     std::mutex mutex_;
+    std::mutex seams_mutex_;
     std::thread thread_;
     bool closing_ = false;
     std::map<Id, Job> jobs_;
@@ -635,6 +815,14 @@ int serve(const Config& options) {
             request.form.get_field("priority"), bytes(img.content));
         reply(response, {{"id", id}}, 201);
     }));
+    http.Get(R"(/api/jobs/(\d+)/verify)", endpoint([&](const auto& request, auto& response) {
+        const auto user = scheduler.identify(request);
+        reply(response, scheduler.verify(user, std::stoull(request.matches[1].str())));
+    }));
+    http.Get(R"(/api/jobs/(\d+)/seams)", endpoint([&](const auto& request, auto& response) {
+        const auto user = scheduler.identify(request);
+        reply(response, scheduler.seams(user, std::stoull(request.matches[1].str())));
+    }));
     http.Get(R"(/api/jobs/(\d+)/(source|result))", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
         const Id id = std::stoull(request.matches[1].str());
@@ -649,6 +837,21 @@ int serve(const Config& options) {
         const Id id = std::stoull(request.matches[1].str());
         const auto index = std::stoull(request.matches[2].str());
         image_response(response, scheduler.file(user, id, "tile", index), "image/png");
+    }));
+    http.Get("/api/storage/inspect", endpoint([&](const auto& request, auto& response) {
+        const auto account = scheduler.identify(request);
+        const auto path = request.has_param("path") ? request.get_param_value("path") : "/jobs";
+        const auto page = request.has_param("offset") ? request.get_param_value("offset") : "0";
+        if (page.empty() || page.size() > 9 || page.find_first_not_of("0123456789") != std::string::npos)
+            throw HttpError(400, "目录偏移无效");
+        reply(response, scheduler.inspect(account, path, std::stoul(page)));
+    }));
+    http.Post("/api/experiments/cache", endpoint([&](const auto& request, auto& response) {
+        if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");
+        static std::mutex experiment_mutex;
+        std::unique_lock lock(experiment_mutex, std::try_to_lock);
+        if (!lock.owns_lock()) throw HttpError(409, "缓存实验正在运行");
+        reply(response, Json::parse(cache_benchmark_json()));
     }));
     http.Post(R"(/api/workers/(\d+)/stop)", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
