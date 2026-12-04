@@ -143,8 +143,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
 }
 .login-intro p { margin-top: 12px; color: #e8dff5; font-size: clamp(15px, 1.8vw, 20px); }
 .login-body { display: grid; align-items: center; justify-items: center; min-width: 0; padding: 28px; }
-.login-form-wrap { width: min(100%, 358px); }
-.login-form-wrap > h2 { margin-bottom: 28px; font-size: clamp(29px, 3vw, 39px); letter-spacing: -.045em; }
+.login-form-wrap { width: min(100%, 420px); }
+.login-form-wrap > h2 { margin-bottom: 12px; font-size: clamp(29px, 3vw, 39px); letter-spacing: -.045em; }
 .stack-form { display: grid; gap: 14px; }
 .stack-form > label, .field-grid label { display: grid; gap: 7px; color: #ddd9e9; font-weight: 650; }
 .stack-form input:not([type='file']), select {
@@ -158,10 +158,29 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   color: var(--text);
 }
 .login-form-wrap .primary { min-height: 47px; margin-top: 4px; justify-content: space-between; padding-inline: 16px; }
-.demo-access { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--border); }
-.demo-access h3 { margin-bottom: 11px; font-size: 14px; font-weight: 650; color: var(--muted); }
-.demo-buttons { display: flex; flex-wrap: wrap; gap: 7px; }
-.demo-buttons button, .text-button {
+.account-picker-intro {color:var(--muted);font-size:14px;line-height:1.7;margin:0 0 22px}
+.account-picker {display:grid;gap:11px}
+.account-option {display:flex;align-items:center;gap:13px;min-height:91px;width:100%;padding:16px;text-align:start;border:1px solid #44455f;border-radius:13px;background:linear-gradient(110deg,#25273d,#1d2030);color:var(--text);transition:border-color .15s,background .15s}
+.account-option:hover:not(:disabled) {border-color:var(--accent);background:linear-gradient(110deg,#303047,#25263b)}
+.account-option:focus-visible {outline:2px solid var(--accent);outline-offset:3px}
+.account-option:disabled {opacity:.6;cursor:wait}
+.account-option-avatar {display:grid;place-items:center;flex:0 0 42px;height:42px;border-radius:11px;background:#39354f;color:#e1d3ff;font-size:19px;font-weight:700}
+.account-option[data-login-account=bob] .account-option-avatar {background:#283c4d;color:#b7dcf4}
+.account-option-admin .account-option-avatar {background:#403546;color:#f1c5da}
+.account-option-copy {display:grid;gap:5px;min-width:0;flex:1}
+.account-option-copy strong {font-size:16px;font-weight:650}
+.account-option-copy small {color:var(--muted);font-size:12px;line-height:1.5}
+.account-option-entry {display:grid;justify-items:end;gap:8px;color:var(--muted);white-space:nowrap}
+.account-option-entry small {font-size:11px;font-weight:500}
+.account-option-entry>span {font-size:21px;line-height:1}
+.account-option[data-quick=true] .account-option-entry {color:var(--green)}
+.account-picker-note {color:var(--muted);font-size:12px;line-height:1.7;margin:16px 0 8px;min-height:40px}
+.account-forget {border:0;padding:5px 0;background:transparent;color:var(--muted);font:inherit;font-size:12px;text-decoration:underline;text-underline-offset:3px}
+.account-forget:hover:not(:disabled) {color:var(--text)}
+.account-forget:disabled {opacity:.5;cursor:wait}
+.login-account-label {color:var(--accent);font-size:17px;font-weight:650}
+.login-verification-note {color:var(--muted);font-size:13px;line-height:1.7}
+.text-button {
   min-height: 35px;
   border: 1px solid var(--border);
   border-radius: 7px;
@@ -171,7 +190,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   font-size: 13px;
   font-weight: 600;
 }
-.demo-buttons button:hover, .text-button:hover { background: #30344b; border-color: #5b5c7e; }
+.text-button:hover { background: #30344b; border-color: #5b5c7e; }
 
 .workspace {
   min-height: 100svh;
@@ -766,7 +785,8 @@ dialog::backdrop { background: #0a0b18bd; backdrop-filter: blur(3px); }
   .login-brand { min-height: 288px; padding: 23px; border-radius: 16px; background-position: 0 0, 0 0, 50% 49%, 50% 49%; }
   .login-body { padding: 22px 3px 13px; }
   .login-form-wrap > h2 { margin-bottom: 15px; }
-  .demo-access { margin-top: 16px; padding-top: 13px; }
+  .account-picker-intro {margin-bottom:16px}
+  .account-option {min-height:83px;padding:13px;gap:10px}
   .dashboard, .dashboard:has(#system[hidden]) {
     grid-template-columns: minmax(0, 1fr);
     grid-template-areas:

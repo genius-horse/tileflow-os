@@ -1,6 +1,7 @@
 #include "service.hpp"
 #include "storage_cli.hpp"
 #include "tileflow/worker.hpp"
+#include "tileflow/scheduling.hpp"
 
 #include <algorithm>
 #include <fstream>
@@ -47,8 +48,8 @@ int main(int argc, char** argv) {
             std::cout << "Image copied to " << argv[3] << '\n';
             return 0;
         }
-        if (action == "--cache-bench" && argc == 2) {
-            std::cout << cache_benchmark_json() << '\n';
+        if (action == "--cache-bench" && (argc == 2 || argc == 3)) {
+            std::cout << (argc == 2 ? cache_benchmark_json() : cache_benchmark_json(argv[2])) << '\n';
             return 0;
         }
         if (action == "--worker" && argc == 3)
@@ -81,10 +82,10 @@ int main(int argc, char** argv) {
         if (action == "--help") {
             std::cout << "tileflow [--port 8080] [--image disk.img] [--disk-mib 256]\n"
                       << "         [--workers 4] [--tile-size 256] [--demo-delay-ms 0]\n"
-                      << "         [--policy priority|fifo] [--web DIR] [--cache-blocks 64]\n"
+                      << "         [--policy priority|fifo|sjf|srtf|rr|mlfq] [--web DIR] [--cache-blocks 64]\n"
                       << "tileflow --backup OFFLINE.img NEW-BACKUP.img\n"
                       << "tileflow --restore BACKUP.img NEW-RESTORED.img\n"
-                      << "tileflow --cache-bench\n"
+                      << "tileflow --cache-bench [classic|locality|scan|thrash]\n"
                       << "tileflow --serial grayscale|invert|blur INPUT OUTPUT.png\n"
                       << "tileflow --compare FIRST.png SECOND.png\n";
             return 0;
@@ -103,7 +104,7 @@ int main(int argc, char** argv) {
             else if (flag == "--workers") options.workers = number(value, 1, 16);
             else if (flag == "--tile-size") options.tile_size = number(value, 64, 512);
             else if (flag == "--demo-delay-ms") options.delay_ms = number(value, 0, 5000);
-            else if (flag == "--policy" && (value == "fifo" || value == "priority")) options.fifo = value == "fifo";
+            else if (flag == "--policy" && scheduling_policy(value)) options.policy = value;
             else if (flag == "--web") options.web = value;
             else throw std::invalid_argument("Invalid option: " + flag);
         }

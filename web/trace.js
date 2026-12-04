@@ -58,7 +58,8 @@ function renderDecision(model) {
       rows.push(next);
       const queue = first.queue_before;
       const counts = queue ? `派发前，高优 ${queue.high} 块、普通 ${queue.normal} 块。` : '';
-      const policy = (first.policy || state.policy) === 'fifo' ? 'FIFO 按入队顺序派发。' : '空闲进程优先领取高优图块，运行中的图块继续执行。';
+      const selectedPolicy = first.policy || state.policy;
+      const policy = window.TileFlowProcessVisuals?.decisionText(selectedPolicy, first.decision) || `按 ${selectedPolicy} 策略派发。`;
       write('trace-policy', `相隔 ${prettyDuration(Math.max(0, first.time - arrival.time))}。${counts}${policy}`);
     } else {
       write('trace-policy', arrival ? '等待下一条派发事件。' : '镜像保留了提交时间，当前事件记录中缺少这次入队的顺序。');

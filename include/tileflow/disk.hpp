@@ -41,6 +41,14 @@ struct DiskStats {
     std::uint64_t cache_misses;
 };
 
+// A detached read-only observation of the real file-payload cache. Observing it
+// does not read payload blocks, count hits/misses, or change replacement order.
+struct DiskCacheSnapshot {
+    std::size_t capacity;
+    std::uint64_t hits, misses;
+    std::vector<std::uint32_t> blocks_mru_to_lru;
+};
+
 // A fixed-size disk image with one owner and serialized operations. The capacity
 // applies when creating an empty image. Block statistics count usable data blocks.
 class Disk {
@@ -58,6 +66,7 @@ public:
     std::vector<std::string> list(const std::string& absolute_path) const;
     void remove(const std::string& absolute_path);
     DiskStats stats() const;
+    DiskCacheSnapshot cacheSnapshot() const;
     DiskInspection inspect(const std::string& path, std::size_t offset = 0) const;
     // Offline whole-image backup or restore. Destination must be a new path.
     static void copyImage(const std::string& source, const std::string& destination);

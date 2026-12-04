@@ -1,0 +1,14 @@
+{
+  "socket_path": "/run/tileflow-control/control.sock",
+  "socket_group": "tileflow-control",
+  "allowed_session_uid": 999,
+  "service_name": "tileflow.service",
+  "image_path": "/var/lib/tileflow/disk.img",
+  "binary_path": "/opt/tileflow/bin/tileflow",
+  "web_path": "/opt/tileflow/web",
+  "scripts_dir": "/opt/tileflow/scripts",
+  "data_dir": "/var/lib/tileflow/control",
+  "workspace_dir": "/var/lib/tileflow/experiments",
+  "service_user": "tileflow",
+  "health_url": "http://127.0.0.1:18080/api/health"
+}

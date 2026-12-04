@@ -189,6 +189,59 @@ void cacheCoherence() {
     require(bypass.stats().cache_hits == 0 && bypass.stats().cache_misses == 4, "cache bypass failed");
 }
 
+void cacheSnapshots() {
+    TempImage image;
+    Disk disk(image.path, 128 * block_size, 2);
+    disk.put("/A", Bytes(block_size, 11));
+    disk.put("/B", Bytes(block_size, 22));
+    disk.put("/C", Bytes(block_size, 33));
+    const auto a = disk.inspect("/A").pointers.front();
+    const auto b = disk.inspect("/B").pointers.front();
+    const auto c = disk.inspect("/C").pointers.front();
+    require(a != b && a != c && b != c, "test files alias a physical block");
+    auto initial = disk.cacheSnapshot();
+    require(initial.capacity == 2 && initial.hits == 0 && initial.misses == 0 &&
+            initial.blocks_mru_to_lru.empty(), "inspection warmed the payload cache");
+    require(disk.read("/A") == Bytes(block_size, 11), "first payload read failed");
+    require(disk.read("/B") == Bytes(block_size, 22), "second payload read failed");
+    auto observed = disk.cacheSnapshot();
+    require(observed.blocks_mru_to_lru == std::vector<std::uint32_t>({b, a}) &&
+            observed.hits == 0 && observed.misses == 2, "actual miss order was not observed");
+    observed.blocks_mru_to_lru.clear();
+    observed = disk.cacheSnapshot();
+    require(observed.blocks_mru_to_lru == std::vector<std::uint32_t>({b, a}) &&
+            observed.hits == 0 && observed.misses == 2, "snapshot mutated cache state or counters");
+    require(disk.read("/A") == Bytes(block_size, 11), "cached payload changed");
+    observed = disk.cacheSnapshot();
+    require(observed.blocks_mru_to_lru == std::vector<std::uint32_t>({a, b}) &&
+            observed.hits == 1 && observed.misses == 2, "hit was not moved to actual MRU");
+    disk.read("/C");
+    observed = disk.cacheSnapshot();
+    require(observed.blocks_mru_to_lru == std::vector<std::uint32_t>({c, a}) &&
+            observed.hits == 1 && observed.misses == 3, "real LRU block B was not evicted");
+    require(disk.read("/B") == Bytes(block_size, 22), "evicted block read returned stale bytes");
+    observed = disk.cacheSnapshot();
+    require(observed.blocks_mru_to_lru == std::vector<std::uint32_t>({b, c}) &&
+            observed.hits == 1 && observed.misses == 4, "evicted B did not produce a physical miss");
+    disk.remove("/C");
+    observed = disk.cacheSnapshot();
+    require(observed.blocks_mru_to_lru == std::vector<std::uint32_t>({b}) &&
+            observed.hits == 1 && observed.misses == 4, "freed block remains in observed cache");
+    const auto stats = disk.stats();
+    require(stats.cache_hits == observed.hits && stats.cache_misses == observed.misses,
+            "cache snapshot and published counters disagree");
+
+    TempImage disabled;
+    Disk bypass(disabled.path, 64 * block_size, 0);
+    bypass.put("/A", Bytes(block_size, 44));
+    for (std::uint64_t reads = 1; reads <= 2; ++reads) {
+        require(bypass.read("/A") == Bytes(block_size, 44), "disabled cache payload differs");
+        const auto state = bypass.cacheSnapshot();
+        require(state.capacity == 0 && state.blocks_mru_to_lru.empty() && state.hits == 0 &&
+                state.misses == reads, "disabled cache observation invented a resident block or hit");
+    }
+}
+
 void backupRestore() {
     TempImage source, backup, restored, invalid;
     ::unlink(backup.path.c_str());
@@ -328,6 +381,7 @@ int main() {
         blockExhaustion();
         inodeExhaustion();
         cacheCoherence();
+        cacheSnapshots();
         backupRestore();
 #ifdef TILEFLOW_DISK_TESTING
         crashRecovery();

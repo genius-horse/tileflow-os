@@ -5,12 +5,17 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10111c">
   <title>TileFlow OS · 图像调度台</title>
-  <link rel="stylesheet" href="/styles.css?v=3">
-  <link rel="stylesheet" href="/lab.css?v=3">
-  <script src="/trace.js?v=3" defer></script>
-  <script src="/lab.js?v=3" defer></script>
-  <script src="/seams.js?v=1" defer></script>
-  <script src="/app.js?v=3" defer></script>
+  <link rel="stylesheet" href="/styles.css?v=4">
+  <link rel="stylesheet" href="/lab.css?v=6">
+  <link rel="stylesheet" href="/control.css?v=3">
+  <link rel="stylesheet" href="/process-visuals.css?v=5">
+  <script src="/session.js?v=1" defer></script>
+  <script src="/trace.js?v=4" defer></script>
+  <script src="/process-visuals.js?v=5" defer></script>
+  <script src="/control.js?v=7" defer></script>
+  <script src="/lab.js?v=10" defer></script>
+  <script src="/seams.js?v=2" defer></script>
+  <script src="/app.js?v=9" defer></script>
 </head>
 <body>
   <main id="login" class="login-screen">
@@ -23,21 +28,28 @@
     </section>
     <section class="login-body">
       <div class="login-form-wrap">
-        <h2>登录工作台</h2>
-        <form id="login-form" class="stack-form">
-          <label>用户名<input name="username" autocomplete="username" required autofocus></label>
-          <label>密码<input name="password" type="password" autocomplete="current-password" required></label>
-          <p id="login-error" class="form-error" role="alert" hidden></p>
-          <button class="button primary" type="submit">登录 <span aria-hidden="true">→</span></button>
-        </form>
-        <div class="demo-access">
-          <h3>演示账户</h3>
-          <div class="demo-buttons">
-            <button type="button" data-account="alice">用户 Alice</button>
-            <button type="button" data-account="bob">用户 Bob</button>
-            <button type="button" data-account="admin">管理员</button>
-          </div>
+        <h2>选择账户</h2>
+        <p id="login-picker-intro" class="account-picker-intro">课程演示模式，选择账户即可进入。</p>
+        <div class="account-picker" role="group" aria-label="选择登录账户">
+          <button type="button" class="account-option" data-login-account="alice">
+            <span class="account-option-avatar" aria-hidden="true">A</span>
+            <span class="account-option-copy"><strong>用户 Alice</strong><small>提交图片，查看自己的任务</small></span>
+            <span class="account-option-entry"><small data-login-status="alice">检查中</small><span aria-hidden="true">→</span></span>
+          </button>
+          <button type="button" class="account-option" data-login-account="bob">
+            <span class="account-option-avatar" aria-hidden="true">B</span>
+            <span class="account-option-copy"><strong>用户 Bob</strong><small>提交图片，查看自己的任务</small></span>
+            <span class="account-option-entry"><small data-login-status="bob">检查中</small><span aria-hidden="true">→</span></span>
+          </button>
+          <button type="button" class="account-option account-option-admin" data-login-account="admin">
+            <span class="account-option-avatar" aria-hidden="true">⚙</span>
+            <span class="account-option-copy"><strong>管理员</strong><small>查看调度、进程与现场实验</small></span>
+            <span class="account-option-entry"><small data-login-status="admin">检查中</small><span aria-hidden="true">→</span></span>
+          </button>
         </div>
+        <p id="login-picker-note" class="account-picker-note" role="status">正在连接图像服务…</p>
+        <p id="login-error" class="form-error" role="alert" hidden></p>
+        <button type="button" id="forget-quick-login" class="account-forget">退出当前账户</button>
       </div>
     </section>
   </main>
@@ -51,7 +63,7 @@
           <div class="account">
             <div class="account-avatar" id="account-avatar" aria-hidden="true"></div>
             <div class="account-text"><strong id="account-name"></strong><span id="account-role"></span></div>
-            <button type="button" id="logout" title="退出登录" aria-label="退出登录">↗</button>
+            <button type="button" id="logout" title="仅切换当前标签页的账户" aria-label="切换账户">↗</button>
           </div>
         </div>
       </div>
@@ -155,6 +167,17 @@
               <h2 id="queue-heading">就绪队列</h2>
               <button class="button priority" type="button" id="demo-high"><span aria-hidden="true">↑</span> 插入高优</button>
             </div>
+            <div class="scheduler-policy-controls">
+              <label for="scheduler-policy-select">图块调度策略</label>
+              <select id="scheduler-policy-select" aria-label="当前服务调度策略">
+                <option value="priority">优先级</option><option value="fifo">全局 FIFO</option>
+                <option value="sjf">SJF 最短作业</option><option value="srtf">SRTF 最短剩余</option>
+                <option value="rr">RR 轮转</option><option value="mlfq">MLFQ 多级反馈</option>
+              </select>
+              <button type="button" id="scheduler-policy-apply" class="button secondary" disabled>应用</button>
+            </div>
+            <p class="scheduler-policy-hint">仅改变后续图块派发，正在处理的图块继续完成。高优/普通是任务标签，MLFQ 层级另见派发依据。</p>
+            <p id="scheduler-policy-feedback" class="scheduler-policy-feedback" role="status" hidden></p>
             <div class="queue-lane queue-high">
               <div><span><i class="queue-dot high" aria-hidden="true"></i>高优先级</span><b id="queue-high-count" class="mono">0</b></div>
               <div class="queue-items" id="queue-high"></div>
@@ -228,6 +251,18 @@
       </div>
     </main>
   </div>
+
+  <dialog id="login-dialog" aria-labelledby="login-dialog-title">
+    <form id="login-form" class="dialog-body stack-form">
+      <div class="dialog-heading"><h2 id="login-dialog-title">验证账户</h2><button type="button" class="icon-button" data-close-dialog aria-label="关闭">×</button></div>
+      <p id="login-account-label" class="login-account-label"></p>
+      <p id="login-verification-note" class="login-verification-note">验证后可在本浏览器快捷进入已授权账户，有效期最多一小时。</p>
+      <input name="username" type="hidden" autocomplete="username">
+      <label>账户密码<input name="password" type="password" autocomplete="current-password" required></label>
+      <p id="password-error" class="form-error" role="alert" hidden></p>
+      <div class="dialog-actions"><button type="button" class="button secondary" data-close-dialog>取消</button><button type="submit" class="button primary">验证并进入 <span aria-hidden="true">→</span></button></div>
+    </form>
+  </dialog>
 
   <dialog id="upload-dialog" aria-labelledby="upload-title">
     <form id="upload-form" class="dialog-body stack-form">

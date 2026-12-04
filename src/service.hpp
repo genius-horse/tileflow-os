@@ -16,7 +16,7 @@ struct Config {
     unsigned workers = 4;
     int tile_size = 256;
     int delay_ms = 0;
-    bool fifo = false;
+    std::string policy = "priority";
 };
 
 int serve(const Config& options);

@@ -1,8 +1,10 @@
 #include "service.hpp"
+#include "control_client.hpp"
 #include "seams.hpp"
 #include "storage_cli.hpp"
 #include "tileflow/disk.hpp"
 #include "tileflow/worker.hpp"
+#include "tileflow/scheduling.hpp"
 #include <cpp-httplib/httplib.h>
 #include <nlohmann/json.hpp>
 
@@ -19,9 +21,11 @@
 #include <map>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <thread>
 #include <utility>
+#include <vector>
 
 #include <poll.h>
 #include <sys/random.h>
@@ -62,9 +66,9 @@ struct HttpError : std::runtime_error {
 struct Account { std::string username, role; };
 struct Session { Account account; std::int64_t expires; };
 
-std::string cookie_token(const httplib::Request& request) {
+std::string cookie_token(const httplib::Request& request, const char* name = "tileflow_session") {
     const auto cookie = request.get_header_value("Cookie");
-    const std::string key = "tileflow_session=";
+    const std::string key = std::string(name) + '=';
     std::size_t begin = 0;
     while (begin < cookie.size()) {
         begin = cookie.find_first_not_of(' ', begin);
@@ -76,6 +80,37 @@ std::string cookie_token(const httplib::Request& request) {
         begin = end + 1;
     }
     return {};
+}
+
+// Tab authentication is explicit and never falls back to the browser's shared
+// cookies. Reject ambiguous headers even on login/metadata requests, where a
+// missing bearer is allowed so a new tab can establish its first session.
+bool tab_mode(const httplib::Request& request) {
+    const auto markers = request.get_header_value_count("X-TileFlow-Auth");
+    const auto authorizations = request.get_header_value_count("Authorization");
+    if (markers == 0) {
+        if (authorizations != 0) throw HttpError(401, "Bearer 登录必须使用标签页认证方式");
+        return false;
+    }
+    if (markers != 1 || request.get_header_value("X-TileFlow-Auth") != "tab")
+        throw HttpError(401, "标签页认证方式无效");
+    if (authorizations > 1) throw HttpError(401, "登录凭据格式无效");
+    if (authorizations == 1) {
+        const auto authorization = request.get_header_value("Authorization");
+        if (authorization.size() != 7 + 48 || authorization.compare(0, 7, "Bearer ") != 0 ||
+            authorization.find_first_not_of("0123456789abcdef", 7) != std::string::npos)
+            throw HttpError(401, "登录凭据格式无效");
+    }
+    return true;
+}
+
+std::string main_token(const httplib::Request& request, bool require_tab_token = true) {
+    if (!tab_mode(request)) return cookie_token(request);
+    if (!request.has_header("Authorization")) {
+        if (require_tab_token) throw HttpError(401, "请先在当前标签页登录");
+        return {};
+    }
+    return request.get_header_value("Authorization").substr(7);
 }
 
 std::string new_token() {
@@ -113,6 +148,7 @@ struct Job {
 
 struct Item { Id job; std::size_t tile; Id order; };
 struct Assignment { Item item; Id attempt; };
+struct Pick { Item item; SchedulingDecision decision; };
 struct Slot {
     pid_t pid = 0;
     int fd = -1;
@@ -135,10 +171,21 @@ Json describe(const Job& job) {
             {"tiles", std::move(tiles)}};
 }
 
+std::uint64_t estimated_total_work(const Job& job) {
+    return static_cast<std::uint64_t>(job.width) * job.height * (job.op == "blur" ? 25 : 1);
+}
+
+std::uint64_t estimated_remaining_work(const Job& job) {
+    std::uint64_t work = 0;
+    for (const auto& tile : job.tiles)
+        if (tile.status != "done") work += static_cast<std::uint64_t>(tile.rect.w) * tile.rect.h;
+    return work * (job.op == "blur" ? 25 : 1);
+}
+
 class Scheduler {
 public:
     explicit Scheduler(Config options) :
-        options_(std::move(options)),
+        options_(std::move(options)), selector_(options_.policy),
         disk_(options_.disk, std::size_t(options_.disk_mib) * 1024 * 1024, options_.cache_blocks),
         slots_(options_.workers) {
         disk_.mkdir("/jobs");
@@ -182,29 +229,46 @@ public:
         const char* configured = key ? std::getenv(key) : nullptr;
         if (!key || password != (configured ? std::string(configured) : name + "-demo"))
             throw HttpError(401, "用户名或密码不正确");
-        auto token = new_token();
-        Account account{name, role};
+        return create_session(Account{name, role}, timestamp() + 8 * 60 * 60 * 1000);
+    }
+
+    std::pair<Account, std::string> quick_login(const std::string& name, std::int64_t expires_at) {
+        if (name != "alice" && name != "bob" && name != "admin") throw HttpError(400, "未知账号");
+        return create_session(Account{name, name == "admin" ? "admin" : "user"}, expires_at);
+    }
+
+    std::pair<Account, std::string> fork_session(const httplib::Request& request) {
+        if (!tab_mode(request)) throw HttpError(401, "请使用当前标签页的登录凭据");
+        const auto token = main_token(request);
         std::lock_guard lock(mutex_);
-        const auto now = timestamp();
-        for (auto it = sessions_.begin(); it != sessions_.end();) {
-            if (it->second.expires <= now) it = sessions_.erase(it);
-            else ++it;
-        }
-        if (sessions_.size() >= 256) throw HttpError(503, "会话数量已达上限");
-        sessions_.emplace(token, Session{account, now + 8 * 60 * 60 * 1000});
-        return {account, token};
+        const auto found = sessions_.find(token);
+        if (found == sessions_.end() || found->second.expires <= timestamp()) throw HttpError(401, "请先登录");
+        // The old token remains usable by its original document. A restored or
+        // duplicated tab gets independent revocation, without extending its TTL.
+        const auto account = found->second.account;
+        const auto expires = found->second.expires;
+        return create_session_locked(account, expires);
+    }
+
+    std::int64_t session_expiry(const std::string& token) {
+        std::lock_guard lock(mutex_);
+        const auto found = sessions_.find(token);
+        if (found == sessions_.end() || found->second.expires <= timestamp()) throw HttpError(401, "请先登录");
+        return found->second.expires;
     }
 
     Account identify(const httplib::Request& request) {
+        const auto token = main_token(request);
         std::lock_guard lock(mutex_);
-        const auto it = sessions_.find(cookie_token(request));
+        const auto it = sessions_.find(token);
         if (it == sessions_.end() || it->second.expires <= timestamp()) throw HttpError(401, "请先登录");
         return it->second.account;
     }
 
-    void logout(const httplib::Request& request) {
+    void logout(const httplib::Request& request, bool allow_new_tab = false) {
+        const auto token = main_token(request, !allow_new_tab);
         std::lock_guard lock(mutex_);
-        sessions_.erase(cookie_token(request));
+        sessions_.erase(token);
     }
 
     Id submit(const Account& user, const std::string& name, std::string op, std::string priority,
@@ -258,20 +322,36 @@ public:
         return id;
     }
 
-    Json state(const Account& user, Id since) {
+    Json state(const Account& user, Id since, bool delta = false, const std::string& epoch = {}) {
         std::lock_guard lock(mutex_);
         Json jobs = Json::array(), workers = Json::array(), log = Json::array();
         const bool admin = user.role == "admin";
-        for (auto it = jobs_.rbegin(); it != jobs_.rend(); ++it)
-            if (admin || it->second.owner == user.username) jobs.push_back(describe(it->second));
-        for (const auto& item : events_) {
-            if (item.at("seq").get<Id>() <= since) continue;
+        const Id last = next_event_ - 1;
+        const bool incremental = delta && epoch == state_epoch_ && since <= last &&
+            (events_.empty() || since >= events_.front().at("seq").get<Id>() - 1);
+        // A full opt-in response must also let the browser rebuild its event
+        // history after a restart, a sequence gap, or a future sequence number.
+        const Id event_since = delta && !incremental ? 0 : since;
+        std::set<Id> changed;
+        if (event_since < last) for (const auto& item : events_) {
+            if (item.at("seq").get<Id>() <= event_since) continue;
             const auto id = item.at("job").get<Id>();
-            if (admin || (id && jobs_.at(id).owner == user.username)) {
+            const auto job = jobs_.find(id);
+            if (admin || (id && job != jobs_.end() && job->second.owner == user.username)) {
                 log.push_back(item);
                 if (!admin) log.back().erase("queue_before");
+                if (incremental && id) changed.insert(id);
             }
         }
+        for (auto it = jobs_.rbegin(); it != jobs_.rend(); ++it)
+            if ((admin || it->second.owner == user.username) &&
+                (!incremental || active(it->second) || changed.count(it->first))) {
+                auto row = describe(it->second);
+                row["estimated_total_work"] = estimated_total_work(it->second);
+                row["estimated_remaining_work"] = estimated_remaining_work(it->second);
+                row["feedback_level"] = selector_.level(it->first);
+                jobs.push_back(std::move(row));
+            }
         Json queues = {{"high", Json::array()}, {"normal", Json::array()}};
         Json storage = nullptr;
         if (admin) {
@@ -289,10 +369,58 @@ public:
                        {"cache_capacity", st.cache_capacity}, {"cache_hits", st.cache_hits},
                        {"cache_misses", st.cache_misses}};
         }
-        return {{"user", {{"username", user.username}, {"role", user.role}}}, {"jobs", std::move(jobs)},
+        Json result{{"user", {{"username", user.username}, {"role", user.role}}}, {"jobs", std::move(jobs)},
                 {"workers", std::move(workers)}, {"queues", std::move(queues)}, {"disk", std::move(storage)},
-                {"events", std::move(log)}, {"last_seq", next_event_ - 1}, {"server_time", timestamp()},
-                {"policy", options_.fifo ? "fifo" : "priority"}, {"demo_delay_ms", options_.delay_ms}};
+                {"events", std::move(log)}, {"last_seq", last}, {"server_time", timestamp()},
+                {"policy", options_.policy}, {"demo_delay_ms", options_.delay_ms}};
+        if (delta) {
+            result["state_epoch"] = state_epoch_;
+            result["jobs_delta"] = incremental;
+        }
+        return result;
+    }
+
+    Json set_policy(const Account& user, const std::string& policy) {
+        if (user.role != "admin") throw HttpError(403, "需要管理员权限");
+        if (!scheduling_policy(policy)) throw HttpError(400, "不支持的调度策略");
+        std::lock_guard lock(mutex_);
+        const auto previous = options_.policy;
+        options_.policy = policy;
+        selector_.reset(policy);
+        event("policy_changed", 0, 0, 0, 0, "已切换图块派发策略，正在执行的图块继续完成");
+        events_.back()["policy"] = policy;
+        events_.back()["previous_policy"] = previous;
+        return {{"policy", policy}};
+    }
+
+    Json control_summary(const Account& user) {
+        if (user.role != "admin") throw HttpError(403, "需要管理员权限");
+        std::lock_guard lock(mutex_);
+        Json jobs = Json::array(), workers = Json::array();
+        // Minting a management session must not construct all tile histories or
+        // grow without bound as completed jobs accumulate in the disk image.
+        constexpr std::size_t summary_limit = 64;
+        for (auto it = jobs_.rbegin(); it != jobs_.rend() && jobs.size() < summary_limit; ++it) {
+            const auto& job = it->second;
+            Json recovery = nullptr;
+            if (job.recovery.is_object()) {
+                recovery = Json::object();
+                for (const auto* field : {"time", "retained_tiles", "missing_tiles", "interrupted_attempts"})
+                    if (job.recovery.contains(field) && job.recovery[field].is_number_integer())
+                        recovery[field] = job.recovery[field];
+            }
+            jobs.push_back({{"id", job.id}, {"name", job.name}, {"status", job.status},
+                            {"done", job.completed}, {"total", job.tiles.size()},
+                            {"recovery", std::move(recovery)}});
+        }
+        for (const auto& slot : slots_) {
+            workers.push_back({{"pid", slot.pid},
+                               {"job", slot.work ? Json(slot.work->item.job) : Json(nullptr)},
+                               {"tile", slot.work ? Json(slot.work->item.tile) : Json(nullptr)}});
+        }
+        return {{"jobs", std::move(jobs)}, {"workers", std::move(workers)},
+                {"total_jobs", jobs_.size()}, {"truncated", jobs_.size() > summary_limit},
+                {"server_time", timestamp()}};
     }
 
     Bytes file(const Account& user, Id id, const std::string& kind, std::size_t index = 0) {
@@ -404,6 +532,25 @@ public:
     }
 
 private:
+    std::pair<Account, std::string> create_session(Account account, std::int64_t expires_at) {
+        std::lock_guard lock(mutex_);
+        return create_session_locked(std::move(account), expires_at);
+    }
+
+    // The caller holds mutex_; this also permits an atomic authenticated fork.
+    std::pair<Account, std::string> create_session_locked(Account account, std::int64_t expires_at) {
+        const auto token = new_token();
+        const auto now = timestamp();
+        if (expires_at <= now) throw HttpError(401, "登录授权已过期，请使用密码登录");
+        for (auto it = sessions_.begin(); it != sessions_.end();) {
+            if (it->second.expires <= now) it = sessions_.erase(it);
+            else ++it;
+        }
+        if (sessions_.size() >= 256) throw HttpError(503, "会话数量已达上限");
+        sessions_.emplace(token, Session{account, expires_at});
+        return {std::move(account), token};
+    }
+
     // The caller holds mutex_ while accessing the returned job.
     const Job& visible_job(const Account& user, Id id) const {
         const auto it = jobs_.find(id);
@@ -543,14 +690,29 @@ private:
         queue.push_back({id, i, next_order_++});
     }
 
-    std::optional<Item> next_item() {
+    std::optional<Pick> next_item() {
         if (high_.empty() && normal_.empty()) return {};
-        const bool normal_first = !normal_.empty() && (high_.empty() ||
-            (options_.fifo && normal_.front().order < high_.front().order));
-        auto& queue = normal_first ? normal_ : high_;
-        const Item item = queue.front();
-        queue.pop_front();
-        return item;
+        std::map<Id, SchedulingCandidate> ready;
+        for (const auto* queue : {&high_, &normal_}) for (const auto& item : *queue) {
+            auto found = ready.find(item.job);
+            if (found == ready.end()) {
+                const auto& job = jobs_.at(item.job);
+                found = ready.emplace(item.job, SchedulingCandidate{item.job, item.order,
+                    estimated_total_work(job), estimated_remaining_work(job), 0, job.priority == "high"}).first;
+            }
+            found->second.order = std::min(found->second.order, item.order);
+            ++found->second.queued_tiles;
+        }
+        std::vector<SchedulingCandidate> candidates;
+        for (const auto& entry : ready) candidates.push_back(entry.second);
+        const auto decision = selector_.select(std::move(candidates));
+        if (!decision) return {};
+        auto& queue = jobs_.at(decision->job).priority == "high" ? high_ : normal_;
+        const auto found = std::find_if(queue.begin(), queue.end(), [&](const auto& item) { return item.job == decision->job; });
+        if (found == queue.end()) throw std::logic_error("selector chose a job without queued work");
+        const Item item = *found;
+        queue.erase(found);
+        return Pick{item, *decision};
     }
 
     void event(const char* type, Id job, std::size_t tile, pid_t pid, Id attempt, const std::string& message) {
@@ -569,10 +731,12 @@ private:
         for (auto& slot : slots_) {
             if (slot.work || slot.pid <= 0 || !slot.fault.empty()) continue;
             const auto high_count = high_.size(), normal_count = normal_.size();
-            const auto item = next_item();
-            if (!item) break;
-            auto& job = jobs_.at(item->job);
-            auto& tile = job.tiles.at(item->tile);
+            const auto previous_selector = selector_;
+            const auto picked = next_item();
+            if (!picked) break;
+            const auto& item = picked->item;
+            auto& job = jobs_.at(item.job);
+            auto& tile = job.tiles.at(item.tile);
             const Id attempt = next_attempt_++;
             tile.status = "running";
             tile.pid = slot.pid;
@@ -583,17 +747,22 @@ private:
                 // A worker may execute only after its PID and attempt ID are durable.
                 persist(job);
             } catch (const std::exception& e) {
+                selector_ = previous_selector;
                 tile.attempts.erase(tile.attempts.end() - 1);
                 tile.status = "failed";
                 tile.pid = 0;
                 mark_failed(job, std::string("无法记录下一次图块派发: ") + e.what());
                 continue;
             }
-            slot.work = Assignment{*item, attempt};
-            event("dispatch", job.id, item->tile, slot.pid, attempt, "已派发图块");
+            slot.work = Assignment{item, attempt};
+            event("dispatch", job.id, item.tile, slot.pid, attempt, "已派发图块");
             events_.back()["queue_before"] = {{"high", high_count}, {"normal", normal_count}};
-            events_.back()["policy"] = options_.fifo ? "fifo" : "priority";
+            events_.back()["policy"] = options_.policy;
             events_.back()["priority"] = job.priority;
+            const auto& decision = picked->decision;
+            events_.back()["decision"] = {{"rule", decision.rule}, {"total_work", decision.total_work},
+                {"remaining_work", decision.remaining_work}, {"level", decision.level},
+                {"quantum", decision.quantum}, {"boost_epoch", decision.boost_epoch}};
             if (!send_work(slot.fd, make_work(job.image, tile.rect, job.op, attempt, options_.delay_ms))) {
                 slot.fault = "派发失败，工作进程通信已关闭";
                 kill(slot.pid, SIGKILL);
@@ -602,6 +771,7 @@ private:
     }
 
     void mark_failed(Job& job, const std::string& message) {
+        selector_.forget(job.id);
         release_marker(job);
         job.status = "failed";
         job.finished = timestamp();
@@ -623,6 +793,7 @@ private:
             disk_.put(base(job.id) + "/final.png", encode(full));
             release_marker(job);
             job.status = "done";
+            selector_.forget(job.id);
             job.finished = timestamp();
             job.image = Image{};
             event("job_done", job.id, 0, 0, 0, "所有图块已提交，最终图像可下载");
@@ -739,7 +910,9 @@ private:
         }
     }
 
+    const std::string state_epoch_ = new_token();
     Config options_;
+    JobSelector selector_;
     Disk disk_;
     std::vector<Slot> slots_;
     std::mutex mutex_;
@@ -759,10 +932,30 @@ void reply(httplib::Response& response, const Json& value, int code = 200) {
     response.set_content(serialize(value), "application/json; charset=utf-8");
 }
 
+void login_response(Scheduler& scheduler, const httplib::Request& request, httplib::Response& response,
+                    const Account& account, const std::string& token, std::int64_t cookie_seconds,
+                    bool revoke_legacy = false) {
+    Json result{{"user", {{"username", account.username}, {"role", account.role}}}};
+    if (tab_mode(request)) {
+        result["session"] = {{"token", token}, {"expires_at", scheduler.session_expiry(token)}};
+        // Only the old bearer explicitly carried by this tab is superseded.
+        // An unrelated cookie session (or another tab's bearer) stays valid.
+        scheduler.logout(request, true);
+    } else {
+        if (revoke_legacy) scheduler.logout(request);
+        response.set_header("Set-Cookie", "tileflow_session=" + token +
+            "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" + std::to_string(cookie_seconds));
+    }
+    reply(response, result);
+}
+
 template<class Fn>
 auto endpoint(Fn handle) {
     return [handle = std::move(handle)](const httplib::Request& request, httplib::Response& response) {
-        try { handle(request, response); }
+        try {
+            tab_mode(request);
+            handle(request, response);
+        }
         catch (const HttpError& e) { reply(response, {{"error", e.what()}}, e.code); }
         catch (const Json::exception&) { reply(response, {{"error", "请求格式无效"}}, 400); }
         catch (const std::out_of_range&) { reply(response, {{"error", "编号超出范围"}}, 400); }
@@ -782,6 +975,10 @@ void image_response(httplib::Response& response, const Bytes& data, const char* 
 
 int serve(const Config& options) {
     Scheduler scheduler(options);
+    // Public classroom accounts are an explicit deployment choice, never a
+    // request parameter. Other values retain normal password authentication.
+    const char* demo_login_setting = std::getenv("TILEFLOW_DEMO_LOGIN");
+    const bool demo_login = demo_login_setting && std::string(demo_login_setting) == "1";
     httplib::Server http;
     http.set_payload_max_length(max_upload + 65536);
     http.set_read_timeout(15);
@@ -790,22 +987,144 @@ int serve(const Config& options) {
     if (!http.set_mount_point("/", options.web.string()))
         throw std::runtime_error("Cannot load web assets: " + options.web.string());
     http.Get("/api/health", [](const auto&, auto& response) { reply(response, {{"status", "ok"}}); });
+    http.Get("/api/login-options", endpoint([&](const auto& request, auto& response) {
+        Json quick = demo_login ? Json::array({"alice", "bob", "admin"}) : Json::array();
+        if (!demo_login && !tab_mode(request)) {
+            const auto token = cookie_token(request, "tileflow_quick_session");
+            if (!token.empty()) {
+                try { quick = resolve_shortcut_session(token).at("accounts"); }
+                catch (const ControlClientError&) { /* Password login remains available. */ }
+            }
+        }
+        reply(response, {{"accounts", Json::array({
+            {{"username", "alice"}, {"role", "user"}, {"label", "用户 Alice"}},
+            {{"username", "bob"}, {"role", "user"}, {"label", "用户 Bob"}},
+            {{"username", "admin"}, {"role", "admin"}, {"label", "管理员"}},
+        })}, {"quick_accounts", std::move(quick)}, {"demo_mode", demo_login}});
+    }));
     http.Post("/api/login", endpoint([&](const auto& request, auto& response) {
-        const auto body = Json::parse(request.body);
+        const bool tab = tab_mode(request);
+        const Json body = Json::parse(request.body);
+        if (demo_login) {
+            if (!body.is_object() || !body.contains("username") || !body["username"].is_string())
+                throw HttpError(400, "请选择课程演示账号");
+            for (const auto& item : body.items())
+                if (item.key() != "username" && item.key() != "password")
+                    throw HttpError(400, "课程演示登录只接受账号名称");
+            if (body.contains("password") && !body["password"].is_string())
+                throw HttpError(400, "登录字段格式无效");
+            const auto [account, token] = scheduler.quick_login(body["username"].get<std::string>(),
+                timestamp() + 8 * 60 * 60 * 1000);
+            login_response(scheduler, request, response, account, token, 28800, true);
+            return;
+        }
+        if (tab) {
+            if (!body.is_object() || body.size() != 2 || !body.contains("username") ||
+                !body["username"].is_string() || !body.contains("password") || !body["password"].is_string())
+                throw HttpError(400, "登录只接受用户名和密码");
+        }
         const auto [account, token] = scheduler.login(body.at("username"), body.at("password"));
-        response.set_header("Set-Cookie", "tileflow_session=" + token +
-            "; Path=/; HttpOnly; SameSite=Strict; Max-Age=28800");
-        reply(response, {{"user", {{"username", account.username}, {"role", account.role}}}});
+        if (tab) {
+            login_response(scheduler, request, response, account, token, 28800);
+            return;
+        }
+        // Only a newly verified password may issue/refresh shortcut grants.
+        // Shortcut lookups and quick-login never pass through this path.
+        try {
+            const Json shortcut = issue_shortcut_session(account.username, scheduler.session_expiry(token),
+                cookie_token(request, "tileflow_quick_session"));
+            const auto seconds = std::clamp<std::int64_t>(
+                (shortcut.at("expires_at").get<std::int64_t>() - timestamp()) / 1000, 0, 3600);
+            if (seconds > 0) response.set_header("Set-Cookie", "tileflow_quick_session=" +
+                shortcut.at("token").get<std::string>() + "; Path=/; HttpOnly; SameSite=Strict; Max-Age=" +
+                std::to_string(seconds));
+        } catch (const std::exception&) {
+            // An optional helper outage must not turn a valid password login
+            // into a failure, or leak a helper response/credential to logs.
+        }
+        login_response(scheduler, request, response, account, token, 28800);
+    }));
+    http.Post("/api/quick-login", endpoint([&](const auto& request, auto& response) {
+        const Json body = Json::parse(request.body);
+        if (!body.is_object() || body.size() != 1 || !body.contains("username") || !body["username"].is_string())
+            throw HttpError(400, "快捷登录只接受账号名称");
+        const auto name = body["username"].get<std::string>();
+        if (name != "alice" && name != "bob" && name != "admin") throw HttpError(400, "未知账号");
+        if (demo_login) {
+            const auto [account, token] = scheduler.quick_login(name, timestamp() + 8 * 60 * 60 * 1000);
+            login_response(scheduler, request, response, account, token, 28800, true);
+            return;
+        }
+        if (tab_mode(request)) throw HttpError(401, "请在当前标签页使用密码登录");
+        try {
+            const Json scope = resolve_shortcut_session(cookie_token(request, "tileflow_quick_session"), name);
+            const auto expires_at = scope.at("expires_at").get<std::int64_t>();
+            const auto seconds = std::min<std::int64_t>(3600, (expires_at - timestamp()) / 1000);
+            if (seconds <= 0) throw ShortcutUnauthorized("快捷登录授权已过期，请使用密码登录");
+            const auto [account, token] = scheduler.quick_login(name, expires_at);
+            login_response(scheduler, request, response, account, token, seconds, true);
+        } catch (const ShortcutUnauthorized& error) {
+            throw HttpError(401, error.what());
+        } catch (const ControlClientError& error) {
+            throw HttpError(503, error.what());
+        }
+    }));
+    http.Post("/api/session/fork", endpoint([&](const auto& request, auto& response) {
+        // Authenticate before examining any optional body; a cookie cannot
+        // authorize this route, and caller-supplied identity/expiry is unused.
+        if (!tab_mode(request)) throw HttpError(401, "请使用当前标签页的登录凭据");
+        scheduler.identify(request);
+        if (!request.body.empty()) {
+            const Json body = Json::parse(request.body);
+            if (!body.is_object() || !body.empty()) throw HttpError(400, "会话复制不接受额外参数");
+        }
+        const auto [account, token] = scheduler.fork_session(request);
+        reply(response, {{"user", {{"username", account.username}, {"role", account.role}}},
+                         {"session", {{"token", token}, {"expires_at", scheduler.session_expiry(token)}}}});
     }));
     http.Post("/api/logout", endpoint([&](const auto& request, auto& response) {
         scheduler.logout(request);
-        response.set_header("Set-Cookie", "tileflow_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+        if (!tab_mode(request))
+            response.set_header("Set-Cookie", "tileflow_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
         reply(response, {{"status", "ok"}});
+    }));
+    http.Post("/api/quick-login/forget", endpoint([&](const auto& request, auto& response) {
+        if (tab_mode(request)) {
+            scheduler.logout(request);
+            reply(response, {{"status", "ok"}});
+            return;
+        }
+        bool unavailable = false;
+        const auto token = cookie_token(request, "tileflow_quick_session");
+        if (!token.empty()) {
+            try { revoke_shortcut_session(token); }
+            catch (const ShortcutUnauthorized&) { /* Already absent/expired. */ }
+            catch (const ControlClientError&) { unavailable = true; }
+        }
+        scheduler.logout(request);
+        response.set_header("Set-Cookie", "tileflow_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+        response.set_header("Set-Cookie", "tileflow_quick_session=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0");
+        if (unavailable) {
+            reply(response, {{"error", "本机已退出，快捷授权撤销服务暂不可用"}, {"local_cleared", true}}, 503);
+            return;
+        }
+        reply(response, {{"status", "ok"}});
+    }));
+    http.Post("/api/control-session", endpoint([&](const auto& request, auto& response) {
+        const auto user = scheduler.identify(request);
+        if (user.role != "admin") throw HttpError(403, "需要管理员权限");
+        try {
+            reply(response, create_control_session(user.username, scheduler.control_summary(user)));
+        } catch (const ControlClientError& error) {
+            throw HttpError(503, error.what());
+        }
     }));
     http.Get("/api/state", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
         const Id since = request.has_param("since") ? std::stoull(request.get_param_value("since")) : 0;
-        reply(response, scheduler.state(user, since));
+        const bool delta = request.has_param("delta") && request.get_param_value("delta") == "1";
+        const auto epoch = request.has_param("epoch") ? request.get_param_value("epoch") : std::string{};
+        reply(response, scheduler.state(user, since, delta, epoch));
     }));
     http.Post("/api/jobs", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
@@ -851,7 +1170,43 @@ int serve(const Config& options) {
         static std::mutex experiment_mutex;
         std::unique_lock lock(experiment_mutex, std::try_to_lock);
         if (!lock.owns_lock()) throw HttpError(409, "缓存实验正在运行");
-        reply(response, Json::parse(cache_benchmark_json()));
+        if (request.body.empty()) {
+            reply(response, Json::parse(cache_benchmark_json()));
+            return;
+        }
+        const Json body = Json::parse(request.body);
+        if (!body.is_object()) throw HttpError(400, "缓存实验参数必须是对象");
+        for (const auto& item : body.items())
+            if (item.key() != "scenario" && item.key() != "capacities") throw HttpError(400, "缓存实验包含未知参数");
+        std::string scenario = "locality";
+        if (body.contains("scenario")) {
+            if (!body["scenario"].is_string()) throw HttpError(400, "缓存场景无效");
+            scenario = body["scenario"].get<std::string>();
+        }
+        if (scenario != "classic" && scenario != "locality" && scenario != "scan" && scenario != "thrash")
+            throw HttpError(400, "缓存场景无效");
+        std::vector<unsigned> capacities;
+        if (body.contains("capacities")) {
+            const Json& values = body["capacities"];
+            if (!values.is_array() || values.empty() || values.size() > 8) throw HttpError(400, "缓存容量数量必须为1到8");
+            for (const Json& value : values) {
+                if (!value.is_number_integer() || value < 0 || value > 32) throw HttpError(400, "缓存容量必须为0到32的整数");
+                const unsigned capacity = value.get<unsigned>();
+                if (std::find(capacities.begin(), capacities.end(), capacity) != capacities.end())
+                    throw HttpError(400, "缓存容量不能重复");
+                capacities.push_back(capacity);
+            }
+        }
+        try { reply(response, Json::parse(cache_benchmark_json(scenario, capacities))); }
+        catch (const std::invalid_argument& error) { throw HttpError(400, error.what()); }
+    }));
+    http.Post("/api/scheduler/policy", endpoint([&](const auto& request, auto& response) {
+        const auto user = scheduler.identify(request);
+        if (user.role != "admin") throw HttpError(403, "需要管理员权限");
+        const Json body = Json::parse(request.body);
+        if (!body.is_object() || body.size() != 1 || !body.contains("policy") || !body["policy"].is_string())
+            throw HttpError(400, "只接受一个固定调度策略名称");
+        reply(response, scheduler.set_policy(user, body["policy"].get<std::string>()));
     }));
     http.Post(R"(/api/workers/(\d+)/stop)", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
@@ -864,7 +1219,7 @@ int serve(const Config& options) {
     std::signal(SIGINT, stop_signal);
     scheduler.start();
     std::cout << "TileFlow OS listening on http://127.0.0.1:" << options.port
-              << " (" << options.workers << " workers, " << (options.fifo ? "FIFO" : "priority") << ")\n"
+              << " (" << options.workers << " workers, " << options.policy << ")\n"
               << std::flush;
     std::atomic<bool> stopped{false};
     std::thread listener([&] { http.listen_after_bind(); stopped = true; });

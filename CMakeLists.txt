@@ -13,14 +13,14 @@ target_link_libraries(tileflow_core PUBLIC ${OpenCV_LIBS} Threads::Threads)
 target_compile_features(tileflow_core PUBLIC cxx_std_17)
 target_compile_options(tileflow_core PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(tileflow src/main.cpp src/service.cpp src/storage_cli.cpp src/seams.cpp)
+add_executable(tileflow src/main.cpp src/service.cpp src/storage_cli.cpp src/seams.cpp src/control_client.cpp)
 target_include_directories(tileflow SYSTEM PRIVATE third_party)
 target_link_libraries(tileflow PRIVATE tileflow_core)
 target_compile_options(tileflow PRIVATE -Wall -Wextra -Wpedantic)
 target_compile_definitions(tileflow PRIVATE TILEFLOW_WEB_DIR="${CMAKE_CURRENT_SOURCE_DIR}/web")
 
 include(CTest)
-foreach(name IN ITEMS disk image)
+foreach(name IN ITEMS disk image scheduling)
   if(BUILD_TESTING AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/tests/${name}_test.cpp")
     add_executable(${name}_test tests/${name}_test.cpp)
     target_link_libraries(${name}_test PRIVATE tileflow_core)
@@ -31,3 +31,14 @@ foreach(name IN ITEMS disk image)
     add_test(NAME ${name} COMMAND ${name}_test)
   endif()
 endforeach()
+
+if(BUILD_TESTING)
+  find_package(Python3 COMPONENTS Interpreter)
+  if(Python3_Interpreter_FOUND)
+    add_test(NAME control_helper
+      COMMAND ${CMAKE_COMMAND} -E env
+        PYTHONDONTWRITEBYTECODE=1 TILEFLOW_TEST_BINARY=$<TARGET_FILE:tileflow>
+        ${Python3_EXECUTABLE} -m unittest discover
+        -s ${CMAKE_CURRENT_SOURCE_DIR}/control -p test_*.py -v)
+  endif()
+endif()

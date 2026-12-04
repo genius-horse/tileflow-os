@@ -37,7 +37,7 @@ window.TileFlowSeams = (() => {
     result.hidden = true;
     status.textContent = '正在对照整图参考…';
     try {
-      const response = await fetch('/api/jobs/' + encodeURIComponent(jobId) + '/seams', { signal: active.signal, cache: 'no-store' });
+      const response = await window.TileFlowSession.fetch('/api/jobs/' + encodeURIComponent(jobId) + '/seams', { signal: active.signal, cache: 'no-store' });
       const data = await response.json();
       if (request !== active) return;
       if (!response.ok) throw new Error(data.error || '边界实验未完成');

@@ -15,6 +15,7 @@ const eventLabels = {
   retry: '重新入队', requeue: '重新入队', requeued: '重新入队',
   worker_exit: '工作进程退出', worker_spawn: '工作进程启动', worker_start: '工作进程启动',
   worker_stop: '终止工作进程', worker_killed: '工作进程已终止',
+  policy_changed: '调度策略已切换',
 };
 const integerFormat = new Intl.NumberFormat('zh-CN');
 const clockFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -40,9 +41,17 @@ let paintedJob = null;
 let uploadRevision = 0;
 let canvasSignature = null;
 let assetRevision = 0;
+let assetGeneration = 0;
+let sourceAsset = null;
+let downloadRequest = null;
+const assetRequests = new Set();
+const assetUrls = new Set();
 let canvasFrame = null;
+let canvasTimer = null;
 let nextTileRetry = Infinity;
 let timeline = null;
+let policyDraft = null;
+let applyingPolicy = false;
 const history = new Map();
 const verifications = new Map();
 const tiles = new Map();
@@ -103,10 +112,13 @@ function connection(kind, text) {
 }
 
 async function api(path, options) {
+  const session = generation;
+  const stateEpoch = state?.state_epoch;
   let response;
   try {
-    response = await fetch(path, { cache: 'no-store', ...options });
-  } catch {
+    response = await window.TileFlowSession.fetch(path, { cache: 'no-store', ...options });
+  } catch (error) {
+    if (error.status) throw error;
     throw new Error('无法连接到服务，请检查服务是否运行。');
   }
   if (response.status === 204) return {};
@@ -114,6 +126,8 @@ async function api(path, options) {
   if (!response.ok || payload === null) {
     const error = new Error(payload?.error || `服务返回异常（HTTP ${response.status}）。`);
     error.status = response.status;
+    error.payload = payload;
+    if (response.status === 401 && session === generation && stateEpoch === state?.state_epoch && !/^\/api\/(?:login(?:-options)?|quick-login(?:\/forget)?|logout)(?:\?|$)/.test(path)) endSession(Boolean(state));
     throw error;
   }
   return payload;
@@ -124,22 +138,57 @@ function scheduleSync(delay) {
   pollTimer = setTimeout(() => sync(generation), delay);
 }
 
+function stateRequestPath() {
+  const query = new URLSearchParams({ delta: '1', since: String(newestSeq) });
+  if (state?.state_epoch) query.set('epoch', state.state_epoch);
+  return '/api/state?' + query;
+}
+
+function nextSyncDelay() {
+  if (document.hidden) return 2500;
+  if (syncError) return 1700;
+  return state?.jobs?.some(job => job.status === 'running' || job.status === 'queued') ? 650 : 1500;
+}
+
+function mergeState(previous, incoming) {
+  const jobs = new Map();
+  if (incoming.jobs_delta === true) for (const job of previous?.jobs || []) jobs.set(String(job.id), job);
+  for (const job of incoming.jobs || []) jobs.set(String(job.id), job);
+  return { ...incoming, jobs: [...jobs.values()].sort((a, b) => Number(b.id) - Number(a.id)) };
+}
+
+function clearStateCaches() {
+  clearImageAssets();
+  history.clear(); verifications.clear(); renderKeys.clear(); timeline = null;
+  paintedJob = null; selectedTile = null; selectedAttempt = null; pendingJob = null; watchedStop = null;
+  newestSeq = 0; nextTileRetry = Infinity;
+  for (const id of ['tile-preview', 'grid-preview']) byId(id).width = 1;
+}
+
 let activeSync = null;
 
 async function sync(token) {
   if (activeSync === token) return;
   activeSync = token;
   try {
-    const data = await api(`/api/state?since=${encodeURIComponent(newestSeq)}`);
+    const data = await api(stateRequestPath());
     if (token !== generation) return;
-    if (state && (state.user.username !== data.user.username || state.user.role !== data.user.role || Number(data.last_seq) < newestSeq)) {
+    if (state && (state.user.username !== data.user.username || state.user.role !== data.user.role)) {
       endSession(false);
       scheduleSync(0);
       return;
     }
+    const changedEpoch = Boolean(state && data.state_epoch !== state.state_epoch);
+    const regressedSequence = Boolean(state && Number(data.last_seq) < newestSeq);
+    if (changedEpoch || regressedSequence) clearStateCaches();
+    if (state && data.jobs_delta === false) { history.clear(); newestSeq = 0; }
+    if (data.jobs_delta === true && (!state || changedEpoch || regressedSequence)) {
+      state = null;
+      throw new Error('任务状态版本已改变，正在重新读取完整数据。');
+    }
     syncError = false;
     connection('live', '已连接');
-    state = data;
+    state = mergeState(state, data);
     for (const event of data.events || []) history.set(event.seq, event);
     newestSeq = Math.max(newestSeq, Number(data.last_seq) || 0);
     if (history.size > 4096) {
@@ -149,6 +198,7 @@ async function sync(token) {
     show('login', false);
     show('workspace', true);
     renderWorkspace();
+    window.TileFlowControl?.update(state);
     window.TileFlowLab?.update(state);
   } catch (error) {
     if (token !== generation) return;
@@ -161,15 +211,20 @@ async function sync(token) {
     if (!state) showError('login-error', error.message);
   } finally {
     if (activeSync === token) activeSync = null;
-    if (token === generation) scheduleSync(syncError ? 1700 : 650);
+    if (token === generation) scheduleSync(nextSyncDelay());
   }
 }
 
 function endSession(expired) {
+  window.TileFlowControl?.authenticationLost();
   generation += 1;
+  window.TileFlowSession.clear();
+  clearImageAssets();
   clearTimeout(pollTimer);
   clearTimeout(toastTimer);
   state = null;
+  policyDraft = null; applyingPolicy = false;
+  show('scheduler-policy-feedback', false);
   selectedJob = null;
   selectedTile = null;
   selectedAttempt = null;
@@ -189,7 +244,6 @@ function endSession(expired) {
   window.TileFlowLab?.reset();
   window.TileFlowSeams.select(null);
   history.clear();
-  tiles.clear();
   renderKeys.clear();
   for (const id of ['upload-dialog', 'stop-dialog']) byId(id).close();
   for (const id of ['job-list', 'attempt-list', 'timeline-content', 'events-feed', 'queue-high', 'queue-normal', 'worker-list', 'disk-list']) {
@@ -201,9 +255,11 @@ function endSession(expired) {
   show('toast', false);
   show('workspace', false);
   show('login', true);
-  showError('login-error', expired ? '会话已过期，请重新登录。' : '');
+  showError('login-error', expired ? '登录状态已失效，请重新选择账户。' : '');
   byId('login-form').elements.password.value = '';
-  if (document.activeElement === document.body) byId('login-form').elements.username.focus();
+  if (byId('login-dialog').open) byId('login-dialog').close();
+  void refreshLoginOptions();
+  if (document.activeElement === document.body) all('[data-login-account]')[0]?.focus();
 }
 
 function jobForSelection() {
@@ -308,6 +364,7 @@ function renderJob(job) {
   show('empty-view', !job);
   show('job-view', Boolean(job));
   if (!job) {
+    if (paintedJob !== null) { clearImageAssets(); paintedJob = null; }
     renderSelectedTile(null);
     return;
   }
@@ -333,17 +390,17 @@ function renderJob(job) {
   write('image-size', `${job.width} × ${job.height} px`);
   download.hidden = !complete;
   if (complete) {
-    download.href = `/api/jobs/${id}/result`;
+    download.href = '#';
     download.download = `${job.name.replace(/\.[^/.]+$/, '')}-${job.op}.png`;
   } else {
     download.removeAttribute('href');
   }
   if (paintedJob !== id) {
+    clearImageAssets();
     paintedJob = id;
-    tiles.clear();
     nextTileRetry = Infinity;
     show('source-error', false);
-    byId('source-preview').src = `/api/jobs/${id}/source`;
+    void loadSourceImage(job);
     const shrink = Math.min(1, 2048 / Math.max(job.width, job.height));
     for (const canvas of [byId('tile-preview'), byId('grid-preview')]) {
       canvas.width = Math.max(1, Math.round(job.width * shrink));
@@ -444,11 +501,12 @@ async function verifyResult() {
   const job = jobForSelection();
   if (job?.status !== 'done' || verifications.get(job.id)?.status === 'loading') return;
   const session = generation;
+  const stateEpoch = state?.state_epoch;
   verifications.set(job.id, { status: 'loading', message: '正在读取最终图像并逐像素比较…' });
   renderVerification(job);
   try {
     const result = await api(`/api/jobs/${encodeURIComponent(job.id)}/verify`);
-    if (session !== generation) return;
+    if (session !== generation || stateEpoch !== state?.state_epoch) return;
     let message;
     if (result.dimensions_match === false) {
       message = `尺寸不一致 · 参考 ${result.width} × ${result.height} px，结果 ${result.result_width} × ${result.result_height} px`;
@@ -459,7 +517,7 @@ async function verifyResult() {
     }
     verifications.set(job.id, { status: result.dimensions_match !== false && result.different_pixels === 0 ? 'done' : 'failed', message });
   } catch (error) {
-    if (session !== generation) return;
+    if (session !== generation || stateEpoch !== state?.state_epoch) return;
     if (error.status === 401) return endSession(true);
     verifications.set(job.id, { status: 'failed', message: error.message });
   }
@@ -477,35 +535,138 @@ function setMode(value) {
   show('tile-legend', mode === 'tiles');
   byId('grid-preview').tabIndex = mode === 'tiles' ? 0 : -1;
   const original = byId('source-preview');
-  show('source-error', mode !== 'tiles' && original.complete && !original.naturalWidth);
+  show('source-error', mode !== 'tiles' && Boolean(sourceAsset?.failed));
   for (const item of all('[data-mode][aria-pressed]')) item.setAttribute('aria-pressed', String(item.dataset.mode === mode));
   const job = jobForSelection();
   if (job) renderCanvases(job);
+}
+
+function releaseAssetUrl(url) {
+  if (!url) return;
+  URL.revokeObjectURL(url); assetUrls.delete(url);
+}
+
+function assetUrl(blob) {
+  const url = URL.createObjectURL(blob); assetUrls.add(url); return url;
+}
+
+function clearImageAssets() {
+  assetGeneration += 1; assetRevision += 1; canvasSignature = null;
+  for (const request of assetRequests) request.abort();
+  assetRequests.clear();
+  for (const url of assetUrls) URL.revokeObjectURL(url);
+  assetUrls.clear(); sourceAsset = null; downloadRequest = null;
+  for (const entry of tiles.values()) {
+    if (entry.pendingImage) { entry.pendingImage.onload = null; entry.pendingImage.onerror = null; entry.pendingImage.removeAttribute('src'); }
+  }
+  tiles.clear();
+  if (canvasTimer !== null) { clearTimeout(canvasTimer); canvasTimer = null; }
+  if (canvasFrame !== null) { cancelAnimationFrame(canvasFrame); canvasFrame = null; }
+  byId('source-preview').removeAttribute('src');
+  byId('download-result').removeAttribute('aria-busy');
+}
+
+function queueCanvasRender() {
+  if (canvasTimer !== null || canvasFrame !== null) return;
+  const session = generation; const epoch = assetGeneration;
+  const scheduledTimer = setTimeout(() => {
+    if (canvasTimer !== scheduledTimer) return;
+    canvasTimer = null;
+    if (session !== generation || epoch !== assetGeneration) return;
+    const scheduledFrame = requestAnimationFrame(() => {
+      if (canvasFrame !== scheduledFrame) return;
+      canvasFrame = null;
+      if (session === generation && epoch === assetGeneration) renderCanvases(jobForSelection());
+    });
+    canvasFrame = scheduledFrame;
+  }, 50);
+  canvasTimer = scheduledTimer;
+}
+
+async function authenticatedBlob(path, controller) {
+  const response = await window.TileFlowSession.fetch(path, { cache: 'no-store', signal: controller.signal });
+  if (!response.ok) {
+    const error = new Error(response.status === 401 ? '此标签页的登录已失效，请重新选择账户。' : `图像读取失败（HTTP ${response.status}）。`);
+    error.status = response.status; throw error;
+  }
+  return response.blob();
+}
+
+async function loadSourceImage(job) {
+  const session = generation; const epoch = assetGeneration; const jobId = String(job.id);
+  const controller = new AbortController(); assetRequests.add(controller);
+  const asset = { session, epoch, jobId, url: null, failed: false }; sourceAsset = asset;
+  const current = () => session === generation && epoch === assetGeneration && paintedJob === jobId && sourceAsset === asset;
+  try {
+    const blob = await authenticatedBlob(`/api/jobs/${encodeURIComponent(jobId)}/source`, controller);
+    if (!current()) return;
+    asset.url = assetUrl(blob);
+    byId('source-preview').src = asset.url;
+  } catch (error) {
+    if (!current() || error.name === 'AbortError') return;
+    if (error.status === 401) { endSession(true); return; }
+    asset.failed = true; show('source-error', mode !== 'tiles');
+  } finally { assetRequests.delete(controller); }
+}
+
+async function downloadResult(event) {
+  event.preventDefault();
+  const job = jobForSelection();
+  if (job?.status !== 'done' || downloadRequest) return;
+  const request = { session: generation, epoch: assetGeneration, jobId: String(job.id), controller: new AbortController() };
+  const current = () => request.session === generation && request.epoch === assetGeneration && paintedJob === request.jobId && downloadRequest === request;
+  downloadRequest = request; assetRequests.add(request.controller);
+  byId('download-result').setAttribute('aria-busy', 'true');
+  try {
+    const blob = await authenticatedBlob(`/api/jobs/${encodeURIComponent(request.jobId)}/result`, request.controller);
+    if (!current()) return;
+    const url = assetUrl(blob); const link = node('a'); link.href = url;
+    link.download = `${job.name.replace(/\.[^/.]+$/, '')}-${job.op}.png`;
+    document.body.append(link); link.click(); link.remove();
+    setTimeout(() => releaseAssetUrl(url), 1000);
+  } catch (error) {
+    if (!current() || error.name === 'AbortError') return;
+    if (error.status === 401) endSession(true);
+    else notify(error.message);
+  } finally {
+    assetRequests.delete(request.controller);
+    if (downloadRequest === request) { downloadRequest = null; byId('download-result').removeAttribute('aria-busy'); }
+  }
 }
 
 function imageForTile(job, tile) {
   const key = String(tile.id);
   const existing = tiles.get(key);
   if (existing && (!existing.retryAfter || existing.retryAfter > Date.now())) return existing.image;
+  if (existing?.url) releaseAssetUrl(existing.url);
   const jobId = String(job.id);
-  const entry = { image: null, retryAfter: 0 };
+  const session = generation; const epoch = assetGeneration;
+  const entry = { image: null, retryAfter: 0, url: null, pendingImage: null };
+  const current = () => session === generation && epoch === assetGeneration && paintedJob === jobId && tiles.get(key) === entry;
   const image = new Image();
+  entry.pendingImage = image;
   image.onload = () => {
+    if (!current()) return;
     entry.image = image;
-    if (paintedJob !== jobId || tiles.get(key) !== entry) return;
     assetRevision += 1;
-    if (canvasFrame !== null) return;
-    canvasFrame = requestAnimationFrame(() => {
-      canvasFrame = null;
-      renderCanvases(jobForSelection());
-    });
+    queueCanvasRender();
   };
   image.onerror = () => {
+    if (!current()) return;
     entry.retryAfter = Date.now() + 2500;
-    if (paintedJob === jobId && tiles.get(key) === entry) nextTileRetry = Math.min(nextTileRetry, entry.retryAfter);
+    if (entry.url) { releaseAssetUrl(entry.url); entry.url = null; }
+    nextTileRetry = Math.min(nextTileRetry, entry.retryAfter);
   };
   tiles.set(key, entry);
-  image.src = `/api/jobs/${encodeURIComponent(jobId)}/tiles/${encodeURIComponent(tile.id)}`;
+  const controller = new AbortController(); assetRequests.add(controller);
+  void authenticatedBlob(`/api/jobs/${encodeURIComponent(jobId)}/tiles/${encodeURIComponent(tile.id)}`, controller).then(blob => {
+    if (!current()) return;
+    entry.url = assetUrl(blob); image.src = entry.url;
+  }).catch(error => {
+    if (!current() || error.name === 'AbortError') return;
+    if (error.status === 401) { endSession(true); return; }
+    image.onerror();
+  }).finally(() => assetRequests.delete(controller));
   return null;
 }
 
@@ -582,7 +743,13 @@ function attemptVisualStatus(attempt) {
 function renderSystem() {
   const workers = state.workers || [];
   const { high = [], normal = [] } = state.queues || {};
-  write('queue-policy', state.policy === 'fifo' ? 'FIFO' : '高优先派发');
+  const policyNames = window.TileFlowProcessVisuals?.policies || {};
+  write('queue-policy', policyNames[state.policy] || state.policy);
+  if (policyDraft === state.policy) policyDraft = null;
+  if (!policyDraft) byId('scheduler-policy-select').value = state.policy;
+  byId('scheduler-policy-select').disabled = applyingPolicy;
+  byId('scheduler-policy-apply').disabled = applyingPolicy || !policyDraft || policyDraft === state.policy;
+  write('scheduler-policy-apply', applyingPolicy ? '应用中…' : '应用');
   const highIds = new Set((state.jobs || []).filter((job) => job.priority === 'high').map((job) => job.id));
   const records = [...history.values()];
   const highArrival = records.findLast((event) => event.type === 'submitted' && highIds.has(event.job));
@@ -686,16 +853,17 @@ function setFile(file) {
 
 async function sampleFile(priority) {
   const high = priority === 'high';
-  const response = await fetch(high ? '/demo-priority.jpg' : '/demo-workbench.jpg');
+  const response = await window.TileFlowSession.fetch(high ? '/demo-priority.jpg' : '/demo-workbench.jpg');
   if (!response.ok) throw new Error('样例加载失败');
   return new File([await response.blob()], high ? '高优样例.jpg' : '湖山样例.jpg', { type: 'image/jpeg' });
 }
 
 async function submitJob(fields, file, session) {
+  const stateEpoch = state?.state_epoch;
   const previous = new Set((state?.jobs || []).map(({ id }) => String(id)));
   fields.set('image', file);
   const created = await api('/api/jobs', { method: 'POST', body: fields });
-  if (session !== generation) return false;
+  if (session !== generation || stateEpoch !== state?.state_epoch) return false;
   pendingJob = { id: created.id ?? created.job_id ?? created.job?.id, name: file.name, previous };
   scheduleSync(0);
   return true;
@@ -749,57 +917,206 @@ function bindDialog(dialog) {
 }
 
 const loginForm = byId('login-form');
-loginForm.addEventListener('submit', async (event) => {
-  event.preventDefault();
-  const submit = loginForm.querySelector('button[type=submit]');
-  submit.disabled = true;
+const loginDialog = byId('login-dialog');
+const loginAccounts = { alice: '用户 Alice', bob: '用户 Bob', admin: '管理员' };
+let selectedLoginAccount = null;
+let loginBusy = false;
+let loginOptionsRevision = 0;
+let quickAccounts = new Set();
+let demoMode = null;
+let loginOptionsRequest = null;
+
+function setLoginBusy(value) {
+  loginBusy = value;
+  for (const card of all('[data-login-account]')) {
+    card.disabled = value;
+    card.setAttribute('aria-busy', String(value && card.dataset.loginAccount === selectedLoginAccount));
+  }
+  byId('forget-quick-login').disabled = value;
+  for (const control of loginForm.querySelectorAll('button')) control.disabled = value;
+  loginForm.elements.password.readOnly = value;
+  if (value) loginDialog.dataset.busy = 'true';
+  else delete loginDialog.dataset.busy;
+}
+
+function refreshLoginOptions() {
+  if (loginOptionsRequest) return loginOptionsRequest;
+  const revision = ++loginOptionsRevision;
+  const request = (async () => {
+    try {
+      const options = await api('/api/login-options');
+      if (revision !== loginOptionsRevision) return false;
+      demoMode = options.demo_mode === true;
+      quickAccounts = new Set((demoMode ? Object.keys(loginAccounts)
+        : Array.isArray(options.quick_accounts) ? options.quick_accounts : [])
+        .filter(username => Object.hasOwn(loginAccounts, username)));
+      for (const card of all('[data-login-account]')) {
+        const direct = quickAccounts.has(card.dataset.loginAccount);
+        card.dataset.quick = String(direct);
+        card.querySelector('[data-login-status]').textContent = direct ? '直接进入' : '输入密码';
+      }
+      write('login-picker-intro', demoMode ? '课程演示模式，选择账户即可进入。'
+        : '选择账户并输入密码，登录当前标签页。');
+      byId('forget-quick-login').textContent = '退出此标签页';
+      write('login-picker-note', demoMode ? '每个标签页独立登录，可分别选择 Alice、Bob 或管理员，也支持不同设备同时访问。'
+        : '各标签页独立登录，切换或退出当前标签页不会影响其他标签页。');
+      if (demoMode && loginDialog.open) loginDialog.close();
+      return true;
+    } catch {
+      if (revision !== loginOptionsRevision) return false;
+      demoMode = null; quickAccounts = new Set();
+      if (loginDialog.open) loginDialog.close();
+      for (const card of all('[data-login-account]')) {
+        card.dataset.quick = 'false';
+        card.querySelector('[data-login-status]').textContent = '重试连接';
+      }
+      write('login-picker-intro', '暂时无法连接图像服务。');
+      write('login-picker-note', '请稍后点击账户重试连接。');
+      return false;
+    } finally {
+      if (loginOptionsRequest === request) loginOptionsRequest = null;
+    }
+  })();
+  loginOptionsRequest = request;
+  return request;
+}
+
+function openAccountVerification(username, shortcutUnavailable) {
+  if (demoMode !== false) return;
+  selectedLoginAccount = username;
+  loginForm.elements.username.value = username;
+  loginForm.elements.password.value = '';
+  write('login-dialog-title', '验证' + loginAccounts[username]);
+  write('login-account-label', loginAccounts[username] + ' · ' + username);
+  write('login-verification-note', shortcutUnavailable
+    ? '账户服务暂不可用，可尝试输入密码登录当前标签页。'
+    : '密码仅用于登录当前标签页，其他标签页的账户保持独立。');
+  showError('password-error', '');
+  loginDialog.showModal();
+  loginForm.elements.password.focus();
+}
+
+async function finishAccountLogin(payload) {
+  loginOptionsRevision += 1;
+  if (state) endSession(false);
+  else clearImageAssets();
+  window.TileFlowSession.set(payload?.session);
+  generation += 1;
+  window.TileFlowControl?.login();
+  clearTimeout(pollTimer);
+  loginForm.elements.password.value = '';
+  loginDialog.close();
+  await sync(generation);
+  void refreshLoginOptions();
+}
+
+async function chooseAccount(username) {
+  if (loginBusy || !Object.hasOwn(loginAccounts, username)) return;
+  selectedLoginAccount = username;
+  setLoginBusy(true);
   showError('login-error', '');
   try {
-    const credentials = Object.fromEntries(new FormData(loginForm));
-    await api('/api/login', {
+    if (!await refreshLoginOptions()) {
+      showError('login-error', '暂时无法连接服务，请稍后点击账户重试。');
+      return;
+    }
+    const payload = await api('/api/quick-login', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ username }),
+    });
+    await finishAccountLogin(payload);
+  } catch (error) {
+    if (demoMode === false && (error.status === 401 || error.status === 503)) openAccountVerification(username, error.status === 503);
+    else showError('login-error', error.message);
+  } finally { setLoginBusy(false); }
+}
+
+for (const card of all('[data-login-account]')) {
+  card.addEventListener('click', () => { void chooseAccount(card.dataset.loginAccount); });
+}
+bindDialog(loginDialog);
+loginDialog.addEventListener('close', () => {
+  loginForm.elements.password.value = '';
+  showError('password-error', '');
+});
+
+loginForm.addEventListener('submit', async (event) => {
+  event.preventDefault();
+  if (loginBusy || demoMode !== false || !Object.hasOwn(loginAccounts, selectedLoginAccount)) return;
+  const credentials = { username: selectedLoginAccount, password: loginForm.elements.password.value };
+  setLoginBusy(true);
+  showError('password-error', '');
+  try {
+    const payload = await api('/api/login', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(credentials),
     });
-    generation += 1;
-    clearTimeout(pollTimer);
-    loginForm.elements.password.value = '';
-    await sync(generation);
+    await finishAccountLogin(payload);
   } catch (error) {
-    showError('login-error', error.message);
+    showError('password-error', error.message);
+    loginForm.elements.password.value = '';
+    loginForm.elements.password.focus();
   } finally {
-    submit.disabled = false;
+    setLoginBusy(false);
   }
 });
 
-for (const account of all('[data-account]')) {
-  account.addEventListener('click', () => {
-    loginForm.elements.username.value = account.dataset.account;
-    loginForm.elements.password.value = `${account.dataset.account}-demo`;
-    loginForm.querySelector('button[type=submit]').focus();
-    showError('login-error', '');
-  });
-}
-
-byId('logout').addEventListener('click', async () => {
-  const logout = byId('logout');
-  logout.disabled = true;
+async function leaveCurrentAccount() {
+  if (loginBusy) return;
+  setLoginBusy(true);
+  const logout = byId('logout'); logout.disabled = true;
+  let failure = null;
   try {
     await api('/api/logout', { method: 'POST' });
-    endSession(false);
   } catch (error) {
-    if (error.status === 401) endSession(false);
-    else notify(error.message);
+    if (error.status !== 401) failure = error;
   } finally {
-    logout.disabled = false;
+    try { await window.TileFlowControl?.logout(); } catch { /* The main credential is still cleared locally. */ }
+    endSession(false);
+    setLoginBusy(false); logout.disabled = false;
+    if (failure) showError('login-error', '已退出此标签页。暂时无法向服务器确认退出，其他标签页不受影响。');
+    else write('login-picker-note', '已退出此标签页。选择账户即可再次进入。');
+  }
+}
+byId('forget-quick-login').addEventListener('click', () => { void leaveCurrentAccount(); });
+byId('logout').addEventListener('click', () => { void leaveCurrentAccount(); });
+
+byId('scheduler-policy-select').addEventListener('change', event => {
+  policyDraft = event.target.value;
+  show('scheduler-policy-feedback', false);
+  if (state?.user?.role === 'admin') renderSystem();
+});
+byId('scheduler-policy-apply').addEventListener('click', async () => {
+  if (applyingPolicy || !policyDraft || state?.user?.role !== 'admin') return;
+  const session = generation; const desired = policyDraft;
+  applyingPolicy = true; renderSystem();
+  try {
+    const result = await api('/api/scheduler/policy', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ policy: desired }),
+    });
+    if (session !== generation) return;
+    policyDraft = null;
+    write('scheduler-policy-feedback', `已应用 ${window.TileFlowProcessVisuals?.policies[result.policy] || result.policy}。正在计算的图块继续完成，后续派发使用新策略。`);
+    show('scheduler-policy-feedback', true);
+    scheduleSync(0);
+  } catch (error) {
+    if (session === generation) { write('scheduler-policy-feedback', error.message); show('scheduler-policy-feedback', true); }
+  } finally {
+    if (session === generation) { applyingPolicy = false; if (state) renderSystem(); }
   }
 });
 
 const originalPreview = byId('source-preview');
 originalPreview.addEventListener('load', () => {
+  if (!sourceAsset || sourceAsset.session !== generation || sourceAsset.epoch !== assetGeneration || sourceAsset.url !== originalPreview.src) return;
+  sourceAsset.failed = false;
   show('source-error', false);
   assetRevision += 1;
-  renderCanvases(jobForSelection());
+  queueCanvasRender();
 });
-originalPreview.addEventListener('error', () => show('source-error', mode !== 'tiles'));
+originalPreview.addEventListener('error', () => {
+  if (!sourceAsset || sourceAsset.session !== generation || sourceAsset.epoch !== assetGeneration || sourceAsset.url !== originalPreview.src) return;
+  sourceAsset.failed = true; show('source-error', mode !== 'tiles');
+});
+byId('download-result').addEventListener('click', downloadResult);
 for (const control of all('[data-mode][aria-pressed]')) control.addEventListener('click', () => setMode(control.dataset.mode));
 byId('compare-position').addEventListener('input', (event) => {
   byId('image-frame').style.setProperty('--split', `${event.target.value}%`);
@@ -917,4 +1234,8 @@ byId('stop-form').addEventListener('submit', async (event) => {
   }
 });
 
+void refreshLoginOptions();
 sync(generation);
+document.addEventListener('visibilitychange', () => {
+  if (state || window.TileFlowSession.current()) scheduleSync(document.hidden ? 2500 : 0);
+});

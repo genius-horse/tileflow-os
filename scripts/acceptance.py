@@ -27,6 +27,22 @@ import zlib
 ROOT = Path(__file__).resolve().parents[1]
 DEMO_DELAY = 600
 PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+POLICIES = ("priority", "fifo", "sjf", "srtf", "rr", "mlfq")
+DEFAULT_POLICIES = ("priority", "fifo")
+
+
+def parse_policies(value):
+    policies = value.split(",") if isinstance(value, str) else list(value)
+    if not 2 <= len(policies) <= len(POLICIES) or len(set(policies)) != len(policies) or any(
+            policy not in POLICIES for policy in policies):
+        raise ValueError("policies must contain 2–6 distinct names from " + ",".join(POLICIES))
+    return policies
+
+
+def benchmark_order(policies, trial):
+    offset = (trial // 2) % len(policies)
+    order = list(policies[offset:]) + list(policies[:offset])
+    return order[::-1] if trial % 2 else order
 
 
 def check(condition, message):
@@ -208,9 +224,11 @@ def ended_attempt(state, worker):
                  all(event[k] == worker[k] for k in ("pid", "job", "tile", "attempt"))), None)
 
 
-def finish(admin, job_ids):
+def finish(admin, job_ids, on_state=None):
     def all_done():
         state = admin.state()
+        if on_state is not None:
+            on_state(state)
         jobs = [jobs_by_id(state)[job_id] for job_id in job_ids]
         failures = [job["error"] for job in jobs if job["status"] == "failed"]
         check(not failures, f"Jobs failed: {failures}")
@@ -359,49 +377,138 @@ def acceptance(binary, web, fixture, directory):
             "restart_verified": True, "events": state["events"]}
 
 
-def benchmark(binary, web, directory, repeats):
+BENCHMARK_EVENT_FIELDS = ("seq", "time", "type", "job", "tile", "pid", "priority", "queue_before", "decision")
+
+
+def benchmark_events(state):
+    # Deliberately omit messages, filenames, usernames and arbitrary properties.
+    return [{key: event[key] for key in BENCHMARK_EVENT_FIELDS if key in event}
+            for event in state.get("events", [])[-512:]]
+
+
+class BenchmarkProgress:
+    def __init__(self, path, repeats, total_tiles, policies=DEFAULT_POLICIES):
+        self.path = Path(path) if path else None
+        self.repeats, self.total_tiles = repeats, total_tiles
+        self.policies = list(policies)
+        self.last_write = 0.0
+
+    def write(self, stage, trial, policy, run_index, completed_runs, state=None, force=False):
+        if self.path is None:
+            return
+        monotonic = time.monotonic()
+        if not force and monotonic - self.last_write < 0.1:
+            return
+        state = state or {}
+        queues = state.get("queues", {"high": [], "normal": []})
+        jobs = [{key: job[key] for key in ("id", "priority", "done", "total", "status")}
+                for job in state.get("jobs", [])[:3]]
+        value = {"schema_version": 2, "stage": stage, "trial": trial, "repeats": self.repeats,
+                 "policies": self.policies, "policy": policy, "run_index": run_index,
+                 "runs_total": len(self.policies) * self.repeats,
+                 "completed_runs": completed_runs, "completed_tiles": sum(job["done"] for job in jobs),
+                 "total_tiles": self.total_tiles, "updated_at": int(time.time() * 1000),
+                 "queue_counts": {name: len(queues.get(name, [])) for name in ("high", "normal")},
+                 "queues": {name: [{key: item[key] for key in ("job", "tile")}
+                                   for item in queues.get(name, [])[:12]] for name in ("high", "normal")},
+                 "workers": [{key: worker[key] for key in ("slot", "pid", "job", "tile") if key in worker}
+                             for worker in state.get("workers", [])[:4]],
+                 "jobs": jobs, "events": benchmark_events(state)}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = self.path.with_name("." + self.path.name + "." + uuid.uuid4().hex)
+        try:
+            # Progress is transient; close before replacing so readers see a whole
+            # JSON document. No fsync/sleep is added to the measured tile work.
+            with temporary.open("x", encoding="utf-8") as output:
+                os.chmod(temporary, 0o600)
+                json.dump(value, output, ensure_ascii=False, separators=(",", ":"))
+                output.write("\n")
+            os.replace(temporary, self.path)
+        finally:
+            temporary.unlink(missing_ok=True)
+        self.last_write = monotonic
+
+
+def benchmark(binary, web, directory, repeats, progress=None, policies=DEFAULT_POLICIES):
+    policies = parse_policies(policies)
     load_size = (3073, 2049)
-    ordinary_image, urgent_image = png(*load_size, 42), png(129, 97, 9)
-    results = {"priority": [], "fifo": []}
+    secondary_size, high_size = (513, 385), (2049, 1537)
+    tile_count = lambda size: ((size[0] + 255) // 256) * ((size[1] + 255) // 256)
+    # Identical work under every policy: 117 normal blur tiles, six normal
+    # invert tiles, and 63 urgent blur tiles. Both blur jobs occupy a visible
+    # share of the real timeline; no artificial delay changes measured work.
+    total_tiles = sum(tile_count(size) for size in (load_size, secondary_size, high_size))
+    reporter = BenchmarkProgress(progress, repeats, total_tiles, policies)
+    reporter.write("preparing", 1, policies[0], 1, 0, force=True)
+    ordinary_image, secondary_image, urgent_image = png(*load_size, 42), png(*secondary_size, 27), png(*high_size, 9)
+    results = {policy: [] for policy in policies}
+    completed_runs = 0
+    last_state = None
     for trial in range(repeats):
-        # Alternate order so either policy can benefit from a warmed-up host.
-        policies = ("fifo", "priority") if trial % 2 else ("priority", "fifo")
-        for position, policy in enumerate(policies, start=1):
+        # Reverse each pair of rounds and rotate the next pair, so no strategy
+        # always occupies the same position on a warmed-up host.
+        for position, policy in enumerate(benchmark_order(policies, trial), start=1):
+            run_index = trial * len(policies) + position
+            reporter.write("starting", trial + 1, policy, run_index, completed_runs, force=True)
             disk = directory / f"{policy}-{trial}.img"
             with server(binary, web, disk, 0, policy) as (port, _):
                 admin, alice, bob = (Client(port) for _ in range(3))
                 for name, client in (("admin", admin), ("alice", alice), ("bob", bob)):
                     client.login(name)
                 ordinary = alice.submit("benchmark-normal.png", ordinary_image, "blur", "normal")
+                secondary = alice.submit("benchmark-secondary.png", secondary_image, "invert", "normal")
                 ready = admin.state()
                 check(ready["policy"] == policy and ready["demo_delay_ms"] == 0 and
                       ready["queues"]["normal"], "Expected a normal-job backlog with no demo delay")
-                urgent = bob.submit("benchmark-high.png", urgent_image, "grayscale", "high")
-                state = finish(admin, (ordinary, urgent))
+                urgent = bob.submit("benchmark-high.png", urgent_image, "blur", "high")
+                state = finish(admin, (ordinary, secondary, urgent), on_state=lambda current: reporter.write(
+                    "running", trial + 1, policy, run_index, completed_runs, current))
+                reporter.write("running", trial + 1, policy, run_index, completed_runs, state, force=True)
                 submitted = matched_event(state, "submitted", urgent)
                 first_after = next(event for event in state["events"]
                                    if event["type"] == "dispatch" and event["seq"] > submitted["seq"])
-                expected = urgent if policy == "priority" else ordinary
                 candidates = first_after["queue_before"]
-                check(first_after["job"] == expected and candidates["high"] > 0 and candidates["normal"] > 0,
-                      f"First dispatch did not choose policy {policy} from two nonempty queues")
+                check(candidates["high"] > 0 and candidates["normal"] > 0,
+                      "Urgent workload must arrive while normal tiles are still waiting")
+                if policy in DEFAULT_POLICIES:
+                    expected = urgent if policy == "priority" else ordinary
+                    check(first_after["job"] == expected and candidates["high"] > 0 and candidates["normal"] > 0,
+                          f"First dispatch did not choose policy {policy} from two nonempty queues")
                 started = matched_event(state, "dispatch", urgent)
                 ended = matched_event(state, "job_done", urgent)
                 beginning = matched_event(state, "submitted", ordinary)
                 ordinary_end = matched_event(state, "job_done", ordinary)["time"]
-                end = max(ended["time"], ordinary_end)
-                result = {"trial": trial + 1, "run_order_in_pair": position,
+                secondary_start = matched_event(state, "submitted", secondary)["time"]
+                secondary_end = matched_event(state, "job_done", secondary)["time"]
+                normal_turnaround = ordinary_end - beginning["time"]
+                secondary_turnaround = secondary_end - secondary_start
+                high_turnaround = ended["time"] - submitted["time"]
+                end = max(ended["time"], ordinary_end, secondary_end)
+                job_metadata = [{key: job[key] for key in ("id", "priority", "op", "total")}
+                                for job in state["jobs"]]
+                result = {"trial": trial + 1, "run_order_in_pair": position, "run_order": position,
                           "high_dispatch_wait_ms": started["time"] - submitted["time"],
-                          "high_turnaround_ms": ended["time"] - submitted["time"],
-                          "normal_turnaround_ms": ordinary_end - beginning["time"],
+                          "high_turnaround_ms": high_turnaround,
+                          "normal_turnaround_ms": normal_turnaround,
+                          "secondary_turnaround_ms": secondary_turnaround,
+                          "average_turnaround_ms": (normal_turnaround + secondary_turnaround + high_turnaround) / 3,
                           "batch_turnaround_ms": end - beginning["time"],
                           "normal_tiles_waiting_before_high": len(ready["queues"]["normal"]),
-                          "first_dispatch_priority": first_after["priority"], "first_dispatch_queues": candidates}
+                          "first_dispatch_priority": first_after["priority"], "first_dispatch_queues": candidates,
+                          "visualization": {"origin_time": beginning["time"], "normal_job": ordinary,
+                                            "normal_jobs": [ordinary, secondary], "high_job": urgent,
+                                            "jobs": job_metadata,
+                                            "workers": sorted(worker["pid"] for worker in state["workers"]),
+                                            "events": benchmark_events(state)}}
                 results[policy].append(result)
-                print(f"{policy} trial {trial + 1}: {json.dumps(result)}", flush=True)
+                print(f"{policy} trial {trial + 1}: {json.dumps({key: value for key, value in result.items() if key != 'visualization'})}", flush=True)
+                completed_runs += 1
+                last_state = state
+                reporter.write("between_runs", trial + 1, policy, run_index, completed_runs, state, force=True)
             disk.unlink()
+    reporter.write("finished", repeats, policy, len(policies) * repeats, completed_runs, last_state, force=True)
     metrics = ("high_dispatch_wait_ms", "high_turnaround_ms",
-               "normal_turnaround_ms", "batch_turnaround_ms")
+               "normal_turnaround_ms", "secondary_turnaround_ms", "average_turnaround_ms", "batch_turnaround_ms")
     medians = {policy: {metric: statistics.median(r[metric] for r in records) for metric in metrics}
                for policy, records in results.items()}
     print(f"Medians: {json.dumps(medians)}", flush=True)
@@ -412,8 +519,12 @@ def benchmark(binary, web, directory, repeats):
             "environment": f"{platform.system()} {platform.release()} · {cpu}",
             "binary_sha256": hashlib.sha256(binary.read_bytes()).hexdigest(),
             "normal_input_sha256": hashlib.sha256(ordinary_image).hexdigest(),
+            "secondary_input_sha256": hashlib.sha256(secondary_image).hexdigest(),
             "high_input_sha256": hashlib.sha256(urgent_image).hexdigest(),
-            "normal_dimensions": load_size, "high_dimensions": [129, 97], "workers": 4,
+            "normal_dimensions": load_size, "secondary_dimensions": secondary_size, "high_dimensions": high_size, "workers": 4,
+            "policies": policies, "measured": {"policies": policies, "repeats": repeats,
+                "workload_version": 2, "high_op": "blur", "high_tiles": tile_count(high_size),
+                "job_count": 3, "tiles_per_run": total_tiles, "cost_weights": {"blur": 25, "invert": 1, "grayscale": 1}},
             "tile_size": 256, "demo_delay_ms": 0, "trials": results, "medians": medians}
 
 
@@ -423,22 +534,33 @@ def main():
     parser.add_argument("--web", type=Path, default=ROOT / "web")
     parser.add_argument("--fixture", type=Path, help="Acceptance PNG, defaults to web/demo.png")
     parser.add_argument("--evidence", type=Path, help="Write raw observations and events to JSON")
-    parser.add_argument("--benchmark", action="store_true", help="Compare FIFO and priority with demo delay disabled")
-    parser.add_argument("--repeats", type=int, default=6, help="Benchmark trials per policy")
+    parser.add_argument("--benchmark", action="store_true", help="Compare real scheduling strategies with demo delay disabled")
+    parser.add_argument("--repeats", type=int, choices=(1, 2, 3), default=3, help="Benchmark trials per policy")
+    parser.add_argument("--policies", default=",".join(DEFAULT_POLICIES), help="2–6 comma-separated scheduling strategies")
+    parser.add_argument("--progress", type=Path, help="Atomically publish live benchmark progress JSON")
     args = parser.parse_args()
     if args.repeats < 1:
         parser.error("--repeats must be positive")
+    if args.progress and not args.benchmark:
+        parser.error("--progress requires --benchmark")
+    try:
+        policies = parse_policies(args.policies)
+    except ValueError as error:
+        parser.error(str(error))
     binary, web = args.binary.resolve(), args.web.resolve()
     fixture = args.fixture or (web / "demo.png")
     with tempfile.TemporaryDirectory(prefix="tileflow-acceptance-") as directory:
         directory = Path(directory)
         if args.benchmark:
-            evidence = benchmark(binary, web, directory, args.repeats)
+            evidence = benchmark(binary, web, directory, args.repeats, args.progress, policies)
         else:
             evidence = acceptance(binary, web, fixture, directory)
     if args.evidence:
         args.evidence.parent.mkdir(parents=True, exist_ok=True)
-        args.evidence.write_text(json.dumps(evidence, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        # Eighteen replay traces (the web maximum) fit the helper's bounded JSON reader
+        # when encoded compactly. Non-benchmark acceptance retains readable JSON.
+        options = {"separators": (",", ":")} if args.benchmark else {"indent": 2}
+        args.evidence.write_text(json.dumps(evidence, ensure_ascii=False, **options) + "\n", encoding="utf-8")
 
 
 if __name__ == "__main__":

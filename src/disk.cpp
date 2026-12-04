@@ -1073,6 +1073,15 @@ DiskStats Disk::stats() const {
             impl_->cache_capacity, impl_->hits, impl_->misses};
 }
 
+DiskCacheSnapshot Disk::cacheSnapshot() const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->usable();
+    DiskCacheSnapshot result{impl_->cache_capacity, impl_->hits, impl_->misses, {}};
+    result.blocks_mru_to_lru.reserve(impl_->lru.size());
+    for (const auto& entry : impl_->lru) result.blocks_mru_to_lru.push_back(entry.first);
+    return result;
+}
+
 DiskInspection Disk::inspect(const std::string& path, std::size_t offset) const {
     auto& disk = *impl_;
     std::lock_guard lock(disk.mutex);

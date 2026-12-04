@@ -1,0 +1,71 @@
+.control-live-view {grid-column:1/-1;display:grid;gap:16px;min-width:0}
+.control-live-head,.control-result-meta {grid-column:1/-1}
+.control-live-head h3 {margin-bottom:10px}
+.control-live-head>.pv-section {margin-top:16px}
+.control-result-grid>.pv-section {grid-column:1/-1}
+.control-actions {margin:14px 0;gap:9px}
+.control-actions label {display:flex;align-items:center;gap:8px;font-size:14px;color:var(--muted)}
+.control-actions select {background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:7px;padding:6px 10px;font:inherit}
+.lab-button:disabled {cursor:not-allowed;opacity:.45}
+.lab-button.control-danger {color:#eb929a;border-color:#8b4b58}
+.control-status {font-size:14px;color:var(--muted);margin:12px 0}
+.control-error {color:#ef9aa2!important;overflow-wrap:anywhere}
+.control-result-grid {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;min-width:0}
+.control-result-grid:empty {display:none}
+.control-operation {margin-top:14px;border-top:1px solid var(--border);padding-top:12px;min-width:0}
+.control-operation h4 {font-size:15px;margin:0 0 7px}
+.control-operation[data-status=succeeded] h4 {color:var(--green)}
+.control-operation[data-status=failed] h4 {color:#ef9aa2}
+.control-operation details,.control-banner details {font-size:13px;margin-top:10px}
+.control-operation summary,.control-banner summary,.control-history>summary {cursor:pointer;font-weight:600}
+.control-result-line {font-size:13px;overflow-wrap:anywhere;margin:6px 0;color:var(--muted)}
+.control-log {padding:0;margin:10px 0;list-style:none;max-height:220px;overflow:auto}
+.control-log li {display:grid;grid-template-columns:minmax(130px,auto) 1fr;gap:12px;margin:7px 0;font-size:12px;overflow-wrap:anywhere}
+.control-log time {color:var(--muted);font-variant-numeric:tabular-nums}
+.control-snapshots {grid-column:1/-1}
+.control-snapshot {padding:13px 0;border-top:1px solid var(--border);display:grid;gap:6px;min-width:0}
+.control-snapshot>strong {font-size:14px}
+.control-snapshot>code {font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
+.control-snapshot>.lab-note {margin:0}
+.control-snapshot>.lab-button {justify-self:start;margin-top:4px}
+.control-hash {display:block;color:var(--muted);font:11px var(--mono);overflow-wrap:anywhere}
+.control-history {grid-column:1/-1;border:1px solid var(--border);border-radius:10px;padding:14px 16px;min-width:0}
+.control-history>summary {font-size:14px;color:var(--muted)}
+.control-history-content {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;margin-top:14px}
+.control-history-content .lab-section {grid-column:auto}
+.control-banner {position:fixed;z-index:110;bottom:20px;right:20px;width:min(550px,calc(100vw - 40px));max-height:50vh;overflow:auto;border:1px solid var(--blue);border-radius:12px;padding:16px 18px;background:var(--raised);color:var(--text);box-shadow:0 12px 40px #0006}
+.control-banner[hidden] {display:none}
+.control-banner[data-status=succeeded] {border-color:var(--green)}
+.control-banner[data-status=failed] {border-color:#bd6370}
+.control-banner-head {display:flex;align-items:center;justify-content:space-between;gap:12px}
+.control-banner-head strong {font-size:15px}
+.control-banner>p {font-size:13px;line-height:1.6;margin:9px 0 0;overflow-wrap:anywhere}
+.control-close {border:0;background:transparent;color:var(--muted);padding:4px 6px;cursor:pointer;font:inherit;font-size:12px}
+.control-confirm {width:min(550px,calc(100vw - 32px));max-height:85vh;overflow:auto;border:1px solid var(--border);border-radius:14px;padding:0;background:var(--raised);color:var(--text)}
+.control-confirm::backdrop {background:#070a14bb;backdrop-filter:blur(3px)}
+.control-confirm form {padding:24px}
+.control-confirm h2 {font-size:20px;margin:0 0 16px}
+.control-confirm-description p {font-size:14px;line-height:1.75;color:var(--muted);margin:10px 0}
+.control-confirm-description .control-backup-id {color:var(--text);font-family:var(--mono);overflow-wrap:anywhere}
+.control-acknowledgement {display:flex;align-items:flex-start;gap:9px;font-size:14px;line-height:1.6;margin:18px 0}
+.control-acknowledgement[hidden] {display:none}
+.control-acknowledgement input {margin-top:5px;accent-color:var(--accent);flex-shrink:0}
+.control-dialog-actions {display:flex;justify-content:flex-end;align-items:center;gap:10px;margin-top:20px}
+@media(max-width:760px){.control-result-grid,.control-history-content{grid-template-columns:minmax(0,1fr)}.control-banner{bottom:10px;right:10px;width:calc(100vw - 20px);max-height:45vh}.control-log li{grid-template-columns:1fr;gap:2px}.control-confirm form{padding:18px}}
+.control-scheduling .control-actions{margin:17px 0 9px}
+.control-start-benchmark{min-height:42px;padding:9px 21px;background:var(--accent);border-color:var(--accent);color:#17171c;font-weight:700}
+.control-start-benchmark:hover{background:var(--text);border-color:var(--text);color:#17171c}
+.control-schedule-selection{font-size:13px;margin:8px 0 14px}
+.control-schedule-options,.control-schedule-record,.control-benchmark-meta{border-top:1px solid var(--border);padding-top:12px;margin-top:15px;min-width:0;font-size:13px;color:var(--muted)}
+.control-schedule-options>summary,.control-schedule-record>summary,.control-benchmark-meta>summary{cursor:pointer;line-height:1.65;width:fit-content}
+.control-schedule-options[open]>summary,.control-schedule-record[open]>summary{color:var(--text);margin-bottom:12px}
+.control-schedule-options .lab-note,.control-benchmark-meta .lab-note{font-size:12px;line-height:1.7}
+.control-schedule-rounds{margin:14px 0;font-size:13px}
+.control-schedule-rounds label{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.control-schedule-rounds select{background:var(--raised);color:var(--text);border:1px solid var(--border);border-radius:7px;min-height:36px;padding:5px 9px;font:inherit}
+.control-schedule-record .control-operation{border:0;margin-top:12px;padding-top:0}
+.control-benchmark-meta{grid-column:1/-1;border:0;margin:0;padding:0 2px}
+.control-scheduling .control-status[hidden],.control-scheduling .control-error[hidden]{display:none}
+.control-scheduling .schedule-live{border:0;border-top:1px solid var(--border);border-radius:0;background:transparent;padding:15px 0 0}
+.control-scheduling .schedule-live>h3{font-size:14px;margin-bottom:10px}
+@media(max-width:520px){.control-start-benchmark{width:100%}.control-schedule-options .control-policy-options{gap:10px 12px}.control-schedule-options .lab-controls>.lab-button{font-size:12px}}

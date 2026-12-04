@@ -1,0 +1,23 @@
+[Unit]
+Description=TileFlow fixed-operation classroom control helper
+After=network.target
+
+[Service]
+Type=simple
+User=root
+Group=tileflow-control
+ExecStart=/usr/bin/python3 /opt/tileflow/control/helper.py --config /etc/tileflow-control/config.json
+Restart=on-failure
+RestartSec=2
+RuntimeDirectory=tileflow-control
+RuntimeDirectoryMode=0750
+UMask=0077
+NoNewPrivileges=true
+TasksMax=64
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/tileflow /run/tileflow-control
+
+[Install]
+WantedBy=multi-user.target

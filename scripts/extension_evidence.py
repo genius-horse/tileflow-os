@@ -49,7 +49,11 @@ def check_cache(binary, admin):
             if len(recency) > capacity:
                 recency.pop(0)
         expected.append({"capacity": capacity, "hits": hits, "misses": len(trace) - hits})
-    check(expected == http["trials"], "Measured misses or evictions disagree with reference LRU")
+    observed_totals = [{key: trial[key] for key in ("capacity", "hits", "misses")}
+                       for trial in http["trials"]]
+    check(expected == observed_totals, "Measured misses or evictions disagree with reference LRU")
+    from process_visualization_acceptance import cache_checks
+    cache_checks(http)
     return http
 
 

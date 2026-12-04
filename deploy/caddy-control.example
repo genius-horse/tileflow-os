@@ -1,0 +1,30 @@
+# Place these mutually exclusive handles inside the existing HTTPS site block.
+# Keep the site's TLS configuration and its HTTP -> HTTPS redirect.
+handle /api/control/* {
+    request_body {
+        max_size 64KiB
+    }
+    reverse_proxy unix//run/tileflow-control/control.sock {
+        header_up Host localhost
+        transport http {
+            dial_timeout 3s
+            response_header_timeout 15s
+            keepalive off
+        }
+    }
+}
+
+handle {
+    request_body {
+        max_size 25MiB
+    }
+    reverse_proxy 127.0.0.1:18080 {
+        request_buffers 25MiB
+        header_down Set-Cookie "; Path=/" "; Path=/; Secure"
+        transport http {
+            dial_timeout 5s
+            response_header_timeout 180s
+            keepalive 2s
+        }
+    }
+}
