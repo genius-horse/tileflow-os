@@ -28,16 +28,23 @@ window.TileFlowDisk = (() => {
     });
     const head = controls(task, progressLabel, follow);
     head.classList.add('dl-head');
-    const relation = el('div', undefined, 'dl-relation');
-    function step(title, hint) {
-      const group = el('div'), value = el('strong'), detail = el('small', hint);
-      group.append(el('span', title), value, detail);
-      relation.append(group);
-      return {value, detail};
-    }
-    const fileStep = step('文件'), inodeStep = step('索引节点', '记录文件存放的位置');
-    const blocksStep = step('数据块');
-    const sample = el('div', undefined, 'dl-sample');
+    const relation = el('div', undefined, 'dl-tree');
+    relation.setAttribute('role', 'group');
+    relation.setAttribute('aria-label', '文件、inode、物理块与位图的对应关系');
+    const fileName = el('strong'), fileInfo = el('span');
+    const caption = el('div', undefined, 'dl-caption');
+    caption.append(fileName, fileInfo);
+    const inode = el('strong', '', 'dl-inode');
+    inode.title = '索引节点记录文件的大小和数据块位置';
+    const branches = el('div', undefined, 'dl-branches');
+    const blockCount = el('span', '', 'dl-count');
+    const legendBits = el('span', undefined, 'dl-bits');
+    legendBits.append(el('span', '1 已占用'), el('span', '0 空闲'));
+    const diagram = el('div', undefined, 'dl-diagram');
+    diagram.append(el('span', '物理块号', 'dl-row-name'), branches, blockCount,
+      el('span', '数据块位图', 'dl-row-name'), legendBits);
+    const empty = el('span', '尚未分配数据块', 'dl-no-blocks');
+    relation.append(caption, inode, diagram, empty);
     const more = el('details', undefined, 'dl-more');
     const change = el('span', '', 'dl-change');
     const toggle = el('summary');
@@ -74,7 +81,7 @@ window.TileFlowDisk = (() => {
     const panel = el('div');
     more.append(toggle, toolbar, pathLine, directory, pointers, stats, overview,
       note('每格代表一段磁盘。点击区间或块号，在下方查看每个物理块。'), nav, map, legend, layout);
-    panel.append(relation, sample, more);
+    panel.append(relation, more);
     panel.hidden = true;
     element.append(head, progress, error, retry, panel);
     more.ontoggle = () => {
@@ -208,26 +215,41 @@ window.TileFlowDisk = (() => {
       const name = t.name.split('/').pop() || '/';
       const size = t.bytes >= 1048576 ? (t.bytes / 1048576).toFixed(2) + ' MiB'
         : t.bytes >= 1024 ? (t.bytes / 1024).toFixed(1) + ' KiB' : fmt(t.bytes) + ' 字节';
-      fileStep.value.textContent = t.directory ? (name === 'tiles' ? '图块目录' : '目录 ' + name)
+      fileName.textContent = t.directory ? (name === 'tiles' ? '图块目录' : '目录 ' + name)
         : name === 'source' ? '原图' : name === 'final.png' ? '最终图片'
-        : t.name.includes('/tiles/') ? '图块 ' + name.replace(/\.png$/, '') : name;
-      fileStep.detail.textContent = name + ' · ' + size;
-      fileStep.value.title = t.name;
-      inodeStep.value.textContent = 'inode ' + t.inode;
-      blocksStep.value.textContent = fmt(view.file_blocks) + ' 个';
-      blocksStep.detail.textContent = '每块 ' + view.block_size / 1024 + ' KiB';
-      const shown = view.pointers.slice(0, 8);
-      sample.replaceChildren(el('span', shown.length ? '物理块号' : '尚未分配数据块'));
-      for (const id of shown) {
-        const b = button(id, () => {
-          more.open = true;
-          zoom(id); nav.scrollIntoView({block: 'center'});
-        });
-        b.title = '在位图中定位物理块 ' + id;
-        if (changed.allocated.has(id)) b.classList.add('dl-recent');
-        sample.append(b);
+        : t.name.includes('/tiles/') ? '图块 ' + name : name;
+      fileName.title = t.name;
+      fileInfo.textContent = (name === 'final.png' ? 'final.png · ' : '') + size;
+      inode.textContent = 'inode ' + t.inode;
+      // Each column is an actual pointer paired with the bit at that physical
+      // address. Pointers can be non-contiguous, even within one small tile.
+      const shown = view.pointers.slice(0, 4);
+      diagram.hidden = !shown.length;
+      empty.hidden = Boolean(shown.length);
+      blockCount.textContent = '共 ' + fmt(view.file_blocks) + ' 块' +
+        (view.file_blocks > shown.length ? '，显示前 ' + shown.length + ' 块' : '，每块 ' + view.block_size / 1024 + ' KiB');
+      branches.style.setProperty('--count', shown.length);
+      const signature = shown.map(id => [id, bit(bytes, id), changed.allocated.has(id)].join(':')).join(',');
+      if (branches.dataset.blocks !== signature) {
+        branches.dataset.blocks = signature;
+        branches.replaceChildren(...shown.map(id => {
+          const used = bit(bytes, id);
+          const label = '物理块 ' + id + '，位图为 ' + used + (used ? '，已占用' : '，空闲');
+          const branch = button('', () => {
+            // Keep the clicked file in view even if a different tile finishes.
+            navigate(t.name);
+            more.open = true;
+            zoom(id);
+            nav.scrollIntoView({block: 'center'});
+          }, 'dl-branch');
+          branch.setAttribute('aria-label', label + '，查看磁盘位置');
+          branch.title = label + '。点击定位到磁盘位图';
+          const address = el('span', id, 'dl-address');
+          if (changed.allocated.has(id)) address.classList.add('dl-recent');
+          branch.append(address, el('span', used, used ? 'dl-bit dl-set' : 'dl-bit'));
+          return branch;
+        }));
       }
-      if (view.file_blocks > shown.length) sample.append(el('span', '… 共 ' + fmt(view.file_blocks) + ' 块'));
       const {allocated, freed} = changed;
       change.textContent = allocated.size || freed.size
         ? '全盘最近变化 · ' + [allocated.size && '新分配 ' + fmt(allocated.size) + ' 块',
