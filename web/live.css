@@ -43,9 +43,17 @@
 #server-resources.stale summary strong::after {content:' · 已暂停';color:var(--amber)}
 .disk-live {grid-column:1/-1; font-size:14px}
 .disk-live h3 {margin:0}
-.disk-live select {max-width:min(100%,330px); padding:6px 10px; background:var(--raised); border:1px solid var(--border); border-radius:8px; color:var(--text)}
-.dl-head h3 {margin-right:auto; overflow-wrap:anywhere}
-.dl-head span {color:var(--green);font-variant-numeric:tabular-nums}
+.dl-head select {
+  min-width:0;width:min(100%,390px);padding:8px 10px;font:inherit;font-weight:600;
+  color:var(--text);background:var(--raised);border:1px solid var(--border);border-radius:8px;
+  text-overflow:ellipsis;cursor:pointer
+}
+.dl-versions {gap:3px;padding:3px;background:var(--surface);border:1px solid var(--border);border-radius:9px}
+.dl-versions .lab-button {background:transparent;border-color:transparent;padding:5px 14px;color:var(--muted)}
+.dl-versions .lab-button[aria-pressed=true] {background:#392e54;color:var(--accent-strong)}
+.dl-versions .lab-button:not(:disabled):hover {color:var(--accent)}
+.dl-versions .lab-button:disabled {cursor:not-allowed;opacity:.52}
+.dl-head span {margin-left:auto;color:var(--green);font-variant-numeric:tabular-nums}
 .disk-live>progress {display:block;width:100%;height:5px;margin:12px 0 0;accent-color:var(--green)}
 /* Split the inode's stem at the centres of the first and last pointers. */
 .dl-tree {--wire:#9784c5; container-type:inline-size; margin:16px auto 0; text-align:center}
@@ -101,15 +109,9 @@
   .dl-branch {font-size:clamp(10px,2.65cqi,14px)}
 }
 .disk-live summary {cursor:pointer;color:var(--muted);margin:9px 0}
-.dl-more {margin-top:16px;border-top:1px solid var(--border)}
-.dl-more>summary {display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--accent);margin:0;padding:12px 0 0}
-.dl-more>summary::-webkit-details-marker {display:none}
-.dl-more>summary::before {content:'▸'}
-.dl-more[open]>summary::before {content:'▾'}
 .dl-change {margin-left:auto;color:var(--muted);font-size:13px}
-.dl-toolbar {margin-top:14px}
-.dl-toolbar select {margin-right:auto}
-.dl-path {margin:14px 0 6px; color:var(--muted)}
+.dl-change:empty {display:none}
+.dl-path {margin:16px 0 6px;padding-top:12px;border-top:1px solid var(--border);color:var(--muted);font-size:13px}
 .dl-path code {color:var(--text); overflow-wrap:anywhere}
 .dl-pointers {display:flex;flex-wrap:wrap;gap:5px}
 .dl-pointers button {padding:6px 9px;font:13px var(--mono)}
@@ -117,7 +119,6 @@
 .dl-list>summary {color:var(--accent)}
 .dl-pager {font-size:13px;color:var(--muted);margin:10px 0 16px}
 .dl-pager span {margin-right:auto}
-.dl-directory .lab-entries {margin-top:8px}
 .dl-zone {
   border:1px solid var(--border);border-radius:12px;padding:14px 16px;
   background:var(--surface);margin:12px 0;color:var(--muted);font-size:13px;
@@ -166,6 +167,7 @@
   .dl-map {gap:3px}
   .dl-pager span {flex-basis:100%}
   .dl-change {width:100%}
-  .dl-head h3 {width:100%;font-size:15px}
-  .dl-head span {margin-right:auto}
+  .dl-head select {width:100%}
+  .dl-head span {font-size:12px}
+  .dl-versions .lab-button {padding:5px 9px}
 }
