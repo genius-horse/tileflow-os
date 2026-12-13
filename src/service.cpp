@@ -1,5 +1,6 @@
 #include "service.hpp"
 #include "deadlock.hpp"
+#include "paging.hpp"
 #include "producer_consumer.hpp"
 #include "base64.hpp"
 #include "control_client.hpp"
@@ -1535,6 +1536,15 @@ int serve(const Config& options) {
         const auto user = scheduler.identify(request);
         reply(response, scheduler.reread(user, std::stoull(request.matches[1].str()),
                                         std::stoull(request.matches[2].str())));
+    }));
+    http.Post("/api/experiments/paging", endpoint([&](const auto& request, auto& response) {
+        if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");
+        if (request.body.size() > 16384) throw HttpError(413, "页面置换实验请求过大");
+        try {
+            reply(response, paging_experiment(Json::parse(request.body)));
+        } catch (const std::invalid_argument& e) {
+            throw HttpError(400, e.what());
+        }
     }));
     http.Post("/api/experiments/cache", endpoint([&](const auto& request, auto& response) {
         if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");

@@ -5,15 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10111c">
   <title>TileFlow OS · 图像调度台</title>
-  <link rel="stylesheet" href="/styles.css?v=9">
-  <link rel="stylesheet" href="/lab.css?v=8">
+  <link rel="stylesheet" href="/styles.css?v=10">
+  <link rel="stylesheet" href="/lab.css?v=9">
   <link rel="stylesheet" href="/deadlock.css?v=3">
   <link rel="stylesheet" href="/producer-consumer.css?v=1">
   <link rel="stylesheet" href="/control.css?v=4">
-  <link rel="stylesheet" href="/process-visuals.css?v=6">
+  <link rel="stylesheet" href="/process-visuals.css?v=7">
   <link rel="stylesheet" href="/recovery.css?v=2">
-  <link rel="stylesheet" href="/live.css?v=5">
-  <script src="/live.js?v=1" defer></script>
+  <link rel="stylesheet" href="/live.css?v=6">
+  <link rel="stylesheet" href="/paging.css?v=1">
+  <script src="/live.js?v=2" defer></script>
   <script src="/disk-live.js?v=5" defer></script>
   <script src="/session.js?v=1" defer></script>
   <script src="/trace.js?v=4" defer></script>
@@ -21,11 +22,12 @@
   <script src="/recovery.js?v=2" defer></script>
   <script src="/control.js?v=9" defer></script>
   <script src="/cache-lab.js?v=2" defer></script>
+  <script src="/paging.js?v=1" defer></script>
   <script src="/deadlock.js?v=3" defer></script>
   <script src="/producer-consumer.js?v=1" defer></script>
-  <script src="/lab.js?v=17" defer></script>
+  <script src="/lab.js?v=18" defer></script>
   <script src="/seams.js?v=2" defer></script>
-  <script src="/app.js?v=19" defer></script>
+  <script src="/app.js?v=20" defer></script>
 </head>
 <body>
   <aside id="recovery-notice" hidden aria-label="服务恢复通知">
@@ -73,6 +75,10 @@
     <header class="topbar">
       <div class="topbar-inner">
         <a class="brand" href="#overview" aria-label="TileFlow OS 工作台"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>TileFlow <small>OS</small></span></a>
+        <nav class="workspace-switch" aria-label="管理员视图" hidden>
+          <a href="#overview" aria-current="page">调度台</a>
+          <a href="#lab/paging">实验台</a>
+        </nav>
         <div class="topbar-actions">
           <div class="presence">
             <button type="button" id="connection" class="connection" data-connection="pending" aria-expanded="false" aria-controls="presence-panel" disabled>
@@ -95,7 +101,7 @@
 
     <main class="main-content" id="overview">
       <div class="page-heading">
-        <div><h1>图像调度台</h1><p>图块并行处理与进程调度</p></div>
+        <h1>图像调度台</h1>
         <div class="page-actions">
           <button type="button" id="demo-normal" class="button primary"><span class="play-icon" aria-hidden="true"></span>运行样例</button>
           <button type="button" data-open-upload class="button secondary"><span aria-hidden="true">+</span> 新建任务</button>
@@ -107,8 +113,9 @@
         <div class="resource-body">
           <div class="resource-history"></div>
           <div class="resource-processes">
-            <table class="lab-table"><thead><tr><th>进程</th><th>PID</th><th>CPU</th><th>内存</th><th>当前工作</th></tr></thead><tbody></tbody></table>
+            <table class="lab-table"><thead><tr><th>进程</th><th>PID</th><th>CPU</th><th>内存</th><th>次缺页 / 主缺页</th><th>当前工作</th></tr></thead><tbody></tbody></table>
             <p class="lab-note">进程 CPU 以单核为 100%，内存为驻留内存（RSS）。主机磁盘指镜像所在分区。</p>
+            <p class="lab-note">缺页次数按进程累计。次缺页无需磁盘 I/O，主缺页通常需要从存储设备读入页面。</p>
           </div>
         </div>
       </details>
@@ -130,7 +137,6 @@
           <div class="image-stage sample-stage">
             <img src="/demo-workbench.jpg" alt="湖山样例彩色原图" width="1025" height="769">
           </div>
-          <p class="sample-hint">点击「运行样例」开始处理，或从上方任务列表查看历史结果。</p>
         </section>
 
         <section id="job-view" class="panel preview-panel" aria-labelledby="preview-heading" hidden>
@@ -213,7 +219,6 @@
               </select>
               <button type="button" id="scheduler-policy-apply" class="button secondary" disabled>应用</button>
             </div>
-            <p class="scheduler-policy-hint">仅改变后续图块派发，正在处理的图块继续完成。高优/普通是任务标签，MLFQ 层级另见派发依据。</p>
             <p id="scheduler-policy-feedback" class="scheduler-policy-feedback" role="status" hidden></p>
             <div class="queue-lane queue-high">
               <div><span><i class="queue-dot high" aria-hidden="true"></i>高优先级</span><b id="queue-high-count" class="mono">0</b></div>

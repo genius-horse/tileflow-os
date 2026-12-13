@@ -11,7 +11,17 @@
 .seam-panel figcaption {margin-top:6px;text-align:center}
 #lab-content {padding:0 clamp(12px,2.2vw,28px) 24px}
 .lab-controls,.lab-entries,.lab-sequence {display:flex;gap:7px;flex-wrap:wrap;align-items:center}
-.lab-nav {border-bottom:1px solid var(--border);padding:0 0 14px}
+.lab-nav {border-bottom:1px solid var(--border);padding:0 0 10px}
+.lab-nav .lab-button {font-weight:600;min-height:39px}
+.lab-nav .lab-button[aria-pressed=true] {background:#3b3056;color:#eadfff;border-color:#9274d7}
+.lab-focused .lab-nav {gap:4px;justify-content:space-between;padding:6px;background:var(--surface);border:1px solid var(--border);border-radius:14px}
+.lab-focused .lab-nav .lab-button {flex:1 1 auto;background:transparent;border-color:transparent;color:#bbbdd2;padding-inline:10px;white-space:nowrap}
+.lab-focused .lab-nav .lab-button:hover {color:var(--text);background:var(--raised)}
+.lab-focused .lab-nav .lab-button[aria-pressed=true] {color:#181525;background:var(--accent)}
+@media(max-width:760px) {
+  .lab-focused .lab-nav .lab-button {min-height:32px;padding:4px 6px;font-size:13px}
+  .lab-focused .lab-body {margin-top:10px}
+}
 .lab-button {border:1px solid var(--border);border-radius:7px;color:var(--text);background:var(--raised);padding:6px 11px;font:inherit;font-size:14px}
 .lab-button:hover,.lab-button[aria-pressed=true] {color:var(--accent);border-color:var(--accent)}
 .lab-body {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:14px}

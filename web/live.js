@@ -5,6 +5,8 @@ window.TileFlowLive = (() => {
   const history = resources.querySelector('.resource-history');
   const gauges = resources.querySelector('.resource-gauges');
   const rows = resources.querySelector('tbody');
+  const columns = Array.from(resources.querySelectorAll('th'), th => th.textContent);
+  const count = new Intl.NumberFormat('zh-CN');
   function element(tag, text) {
     const item = document.createElement(tag);
     if (text != null) item.textContent = text;
@@ -62,8 +64,15 @@ window.TileFlowLive = (() => {
       const info = sample.processes.find(row => row.pid === p.pid);
       const row = element('tr');
       const action = !p.slot ? '任务调度' : p.pid <= 0 ? '等待重建' : p.job == null ? '空闲' : '#' + p.job + ' / 块 ' + p.tile;
-      for (const value of [p.slot ? '工作 ' + p.slot : '主进程', p.pid > 0 ? p.pid : '—', percent(info?.cpu), bytes(info?.rss), action])
-        row.append(element('td', value));
+      const faults = info?.minflt == null || info.majflt == null ? '—'
+        : count.format(info.minflt) + ' / ' + count.format(info.majflt);
+      const values = [p.slot ? '工作 ' + p.slot : '主进程', p.pid > 0 ? p.pid : '—',
+        percent(info?.cpu), bytes(info?.rss), faults, action];
+      values.forEach((value, index) => {
+        const cell = element('td', value);
+        cell.dataset.label = columns[index];
+        row.append(cell);
+      });
       return row;
     }));
   }

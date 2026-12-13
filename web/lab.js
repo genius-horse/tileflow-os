@@ -1,11 +1,18 @@
 'use strict';
 
 window.TileFlowLab = (() => {
-  const tabs = { disk: '磁盘与 inode', cache: 'LRU 缓存', scheduling: '调度对比', deadlock: '死锁检测与自动解除', recovery: '恢复实验', buffer: '生产者与消费者' };
+  const tabs = {
+    disk: '磁盘与 inode', cache: 'LRU 缓存', paging: '页面置换算法', scheduling: '调度对比',
+    deadlock: '死锁检测与自动解除', recovery: '恢复实验', buffer: '生产者与消费者',
+  };
+  const switcher = document.querySelector('.workspace-switch');
+  const workspace = document.getElementById('workspace');
   let state, body, selected = 'disk', revision = 0, initialized = false;
   let reopenRecovery = false;
   let diskPanel, deadlockPanel, bufferPanel, cachePanel, cacheSettings = {};
+  let pagingPanel, pagingSettings = {};
   function clearVisuals() {
+    pagingPanel?.dispose(); pagingPanel = null;
     bufferPanel?.dispose(); bufferPanel = null;
     deadlockPanel?.dispose(); deadlockPanel = null;
     diskPanel?.dispose(); diskPanel = null;
@@ -146,6 +153,10 @@ window.TileFlowLab = (() => {
         cachePanel = window.TileFlowCacheLab.mount(cacheSettings, request);
         panels = [cachePanel.element];
       }
+      if (choice === 'paging') {
+        pagingPanel = window.TileFlowPaging.mount(pagingSettings, request);
+        panels = [pagingPanel.element];
+      }
       if (choice === 'scheduling') panels = [
         window.TileFlowControl?.mount('scheduling', schedulingView) || note('现场控制组件未加载，请刷新页面。'),
       ];
@@ -158,11 +169,40 @@ window.TileFlowLab = (() => {
       if (token === revision && root().open) body.replaceChildren(note(error.message), button('重试', () => render()));
     }
   }
+  function changeView() {
+    if (!initialized || state?.user?.role !== 'admin') return;
+    const tab = location.hash.match(/^#lab\/([a-z]+)$/)?.[1];
+    const focused = Object.hasOwn(tabs, tab);
+    const wasFocused = workspace.classList.contains('lab-focused');
+    workspace.classList.toggle('lab-focused', focused);
+    switcher.children[0].setAttribute('aria-current', focused ? 'false' : 'page');
+    switcher.children[1].setAttribute('aria-current', focused ? 'page' : 'false');
+    if (focused) {
+      selected = tab;
+      switcher.children[1].href = '#lab/' + tab;
+      if (root().open) render();
+      else root().open = true;
+    } else if (wasFocused && root().open) {
+      root().open = false;
+    }
+    if (focused || location.hash === '#overview') window.scrollTo(0, 0);
+  }
+  window.addEventListener('hashchange', changeView);
   function init() {
     initialized = true;
+    switcher.hidden = false;
+    switcher.children[1].href = '#lab/paging';
     const nav = controls(); nav.classList.add('lab-nav');
     for (const [key, label] of Object.entries(tabs)) {
-      const b = button(label, () => { selected = key; render(); });
+      const b = button(label, () => {
+        if (selected === key) return;
+        selected = key;
+        switcher.children[1].href = '#lab/' + key;
+        if (workspace.classList.contains('lab-focused')) {
+          window.history.replaceState(null, '', '#lab/' + key);
+        }
+        render();
+      });
       b.dataset.tab = key; nav.append(b);
     }
     body = el('div', undefined, 'lab-body');
@@ -171,6 +211,7 @@ window.TileFlowLab = (() => {
       if (root().open && state?.user?.role === 'admin') render();
       else { clearVisuals(); window.TileFlowControl?.releasePanels(); }
     };
+    changeView();
   }
   return {
     update(data) {
@@ -188,6 +229,9 @@ window.TileFlowLab = (() => {
       reopenRecovery = expired && root().open && selected === 'recovery';
       clearVisuals();
       cacheSettings = {};
+      pagingSettings = {};
+      switcher.hidden = true;
+      workspace.classList.remove('lab-focused');
       window.TileFlowControl?.releasePanels();
       revision++; state = null; selected = 'disk';
       initialized = false; root().ontoggle = null; root().open = false; content().replaceChildren();

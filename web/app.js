@@ -920,8 +920,10 @@ function attemptVisualStatus(attempt) {
 function renderSystem() {
   const workers = state.workers || [];
   const { high = [], normal = [] } = state.queues || {};
-  const policyNames = window.TileFlowProcessVisuals?.policies || {};
-  write('queue-policy', policyNames[state.policy] || state.policy);
+  const visuals = window.TileFlowProcessVisuals;
+  write('queue-policy', policyDraft && policyDraft !== state.policy
+    ? '当前按「' + visuals.policies[state.policy] + '」派发。点击「应用」后，新策略从下一次派发生效。'
+    : visuals.decisionText(state.policy));
   if (policyDraft === state.policy) policyDraft = null;
   if (!policyDraft) byId('scheduler-policy-select').value = state.policy;
   byId('scheduler-policy-select').disabled = applyingPolicy;

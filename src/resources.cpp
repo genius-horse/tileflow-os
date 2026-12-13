@@ -43,17 +43,23 @@ Json memory() {
 
 struct Process {
     Count ticks = 0, started = 0, resident = 0;
+    Count minflt = 0, majflt = 0;
 };
 
-bool read_process(int pid, Process& result) {
+bool read_process(int pid, int main_pid, Process& result) {
     std::ifstream file("/proc/" + std::to_string(pid) + "/stat");
     std::string line, word;
-    if (!std::getline(file, line)) return false;
+    // comm (field 2) can contain spaces, closing parentheses and even newlines.
+    if (!std::getline(file, line, '\0')) return false;
     const auto end = line.rfind(')');
     if (end == std::string::npos) return false;
     std::istringstream fields(line.substr(end + 1));
+    int parent;
+    if (!(fields >> word >> parent) || (pid != main_pid && parent != main_pid)) return false;
+    for (int i = 5; i <= 9; ++i) fields >> word;
+    // Per-process totals (10, 12), excluding the waited-for children's counts (11, 13).
+    fields >> result.minflt >> word >> result.majflt >> word;
     Count user, kernel;
-    for (int i = 3; i <= 13; ++i) fields >> word;
     fields >> user >> kernel;
     for (int i = 16; i <= 21; ++i) fields >> word;
     if (!(fields >> result.started >> word >> result.resident)) return false;
@@ -84,12 +90,14 @@ Json resource_sample(const std::string& image, const Json& workers) {
         disk = {{"total", Count(info.f_blocks) * info.f_frsize},
                 {"used", Count(info.f_blocks - info.f_bfree) * info.f_frsize}};
     const long rate = sysconf(_SC_CLK_TCK), page = sysconf(_SC_PAGESIZE);
+    const int main_pid = ::getpid();
     std::map<int, Process> next;
     auto collect = [&](int pid) {
         Process p;
-        if (pid <= 0 || !read_process(pid, p)) return;
+        if (pid <= 0 || !read_process(pid, main_pid, p)) return;
         next[pid] = p;
-        Json row = {{"pid", pid}, {"cpu", nullptr}, {"rss", nullptr}};
+        Json row = {{"pid", pid}, {"cpu", nullptr}, {"rss", nullptr},
+                    {"minflt", p.minflt}, {"majflt", p.majflt}};
         if (page > 0) row["rss"] = p.resident * page;
         const auto old = processes.find(pid);
         if (rate > 0 && old != processes.end() && old->second.started == p.started &&
@@ -97,7 +105,7 @@ Json resource_sample(const std::string& image, const Json& workers) {
             row["cpu"] = 100.0 * (p.ticks - old->second.ticks) / rate / seconds;
         rows.push_back(std::move(row));
     };
-    collect(::getpid());
+    collect(main_pid);
     for (const auto& w : workers) collect(w.at("pid").get<int>());
     sample = {{"sample_ms", std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count()},
               {"cpu", usage}, {"cores", sysconf(_SC_NPROCESSORS_ONLN)}, {"memory", memory()},

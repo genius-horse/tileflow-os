@@ -42,16 +42,32 @@ TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器�
 
 ## 管理员实验台
 
-展开「实验台」，可选下面六个入口。云端已安装独立控制服务。仅启动 C++ 程序也能完成图片处理、切换策略、终止单个工作进程、检查磁盘、对比 LRU 容量、运行死锁实验和生产者与消费者实验。
+管理员可从顶部切换到「实验台」全宽视图，也可以在调度台下方展开同一组七个实验。点击顶部「调度台」返回。仅启动 C++ 主程序就能演示页面置换、LRU 缓存、磁盘分配、死锁和生产者与消费者。网页现场调度对比、强杀主服务与备份恢复还需要独立控制服务。
 
 | 入口 | 怎样操作 | 影响范围 |
 | --- | --- | --- |
 | 磁盘与 inode | 切换原图和最终图片，通过连线图和全盘、局部位图查看物理块分配 | 读取正在使用的课程镜像 |
 | LRU 缓存 | 选择样例，播放或逐步查看左右两组缓存 | 使用临时镜像实测，调整容量不影响主服务 |
+| 页面置换算法 | 用相同访问串比较两种策略或不同页框数，逐步查看缺页、换出和写回 | C++ 后端计算的虚拟内存教学模拟，每次从空页框开始，回放进度由当前标签页保存 |
 | 调度对比 | 点「开始对比」，或先展开「调整策略和轮数」 | 控制服务启动独立实验，完成后可回放时间线和查看实测中位数 |
 | 死锁检测与自动解除 | 选场景并点「开始实验」，对比死锁检测后的回退与银行家算法的事先检查 | 管理员共享同一轮服务器线程实验，资源与图片处理隔离 |
 | 恢复实验 | 在「故障恢复」观察进程与图块，在「系统快照」创建、对比、恢复或删除备份 | 强杀、备份和恢复后要重新登录。删除备份不会中断服务 |
 | 生产者与消费者 | 选择生产更快、消费更快或两组并发，观察 5 格循环缓冲区的读写和等待 | 管理员共享一轮实验，独立线程处理编号产品 |
+
+### 页面置换算法
+
+管理员从「实验台 → 页面置换算法」进入，或在服务地址后加 `/#lab/paging`。左右两侧可以独立选择 FIFO、LRU、CLOCK、OPT 和 1–8 个物理页框。每次访问使用同一条引用串，页框位置固定。点击访问页号、彩色条或「逐步页框表」的列头即可定位该步。拖动进度条可回到第 0 步。
+
+| 示例 | 可以现场观察什么 |
+| --- | --- |
+| Belady 异常 | 在 `1 2 3 4 1 2 5 1 2 3 4 5` 第 5 步，FIFO 的 4 帧方案先命中。点「查看最终结果」，3 帧共缺页 9 次，4 帧却有 10 次。展开 1–8 帧对照，LRU 的相应次数是 10 和 8。 |
+| 热点页留存 | 命中更新 LRU 的最近使用时刻，FIFO 仍按装入顺序淘汰。 |
+| 时钟扫描与写回 | 点「首次写回」。CLOCK 从指针处检查访问位，遇到 R1 先清零再前进，选中 R0 后换入新页。箭头标出下一次扫描的起点。 |
+| 最优策略下界 | OPT 查看完整访问串，优先换出下一次使用最晚的页。永不再访问时按最小帧号打破平局。它给出相同页框数下可达到的最少缺页次数。 |
+
+「编辑访问串」接受 1–64 项，页号为 0–999。空格和逗号均可分隔。例 `0W 1 2 0 3` 表示先写第 0 页，之后依次读 1、2、0、3。首次装入空帧也计缺页，内存已满时才计置换，脏页被换出才计写回。回放结束时驻留的脏页保留在内存中。
+
+演示时可切回「调度台 → 服务器资源 → 进程详情」，查看 Linux 从 `/proc/<pid>/stat` 读取的进程累计次缺页和主缺页。两者分别对应无需磁盘 I/O 和需要 I/O 的缺页。它们受实际进程及系统缓存影响。课程的文件系统块缓存命中率由单独的「LRU 缓存」实验测量。
 
 ### 生产者与消费者
 
@@ -174,6 +190,7 @@ python3 scripts/state_delta_acceptance.py --evidence build/delta.json
 python3 scripts/schedule_notices_acceptance.py
 python3 scripts/storage_management_acceptance.py
 python3 scripts/live_monitor_acceptance.py
+python3 scripts/paging_acceptance.py --binary build/tileflow
 python3 scripts/deadlock_acceptance.py
 python3 scripts/producer_consumer_acceptance.py
 python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --evidence build/cache.json
@@ -200,6 +217,7 @@ python3 scripts/acceptance.py --binary build/tileflow --benchmark \
 | [文件系统](src/disk.cpp) | 使用 4096 字节块、超级块、inode 表、位图、目录项和直接及间接索引。每个作业在 `/jobs/ID` 下保存原图、`meta.json`、图块和 `final.png` |
 | [工作台](web/app.js)、[会话](web/session.js) 与 [时间线](web/trace.js) | 首次拉取完整快照，之后获取变化和执行中的任务。前台活跃时约 400 ms 更新一次，后台间隔约 2.5 秒。JPEG 预览按需加载，下载和逐像素校验使用无损 PNG |
 | [LRU 容量对比](web/cache-lab.js) 与 [命令行实验](src/storage_cli.cpp) | 记录每次真实读取前后的块顺序、命中和淘汰。工作台回放测量结果。主服务可通过 `--cache-blocks` 设置缓存格数，默认 64 格 |
+| [页面置换](src/paging.cpp) 与 [页框回放](web/paging.js) | 管理员调用 `POST /api/experiments/paging`，由同一组状态转移生成左右逐步记录及四种策略的缺页统计。对照 Tanenbaum 与 Bos 的《Modern Operating Systems》第 4 版第 3.4 节。[验收脚本](scripts/paging_acceptance.py) 在短序列上枚举所有换出方案核对 OPT |
 | [生产者与消费者](src/producer_consumer.cpp) 与 [循环缓冲区可视化](web/producer-consumer.js) | 管理员通过 `POST /api/producer-consumer` 启动场景，`GET /api/producer-consumer` 读取缓冲区、线程状态和每一步操作记录。 |
 | [死锁检测](src/deadlock.cpp) 与 [实验界面](web/deadlock.js) | 管理员通过 `POST /api/deadlock` 启动场景，`GET /api/deadlock` 读取同一轮资源图、试分配结果和事件快照。 |
 | [现场实验](web/control.js) 与 [控制服务](control/helper.py) | 独立执行调度对比、主进程故障注入、整盘备份和恢复，主服务短暂断开时仍可报告进度 |

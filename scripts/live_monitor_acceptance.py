@@ -10,6 +10,12 @@ from acceptance import Client, ROOT, finish, png
 from recovery_acceptance import instance
 
 
+def proc_faults(pid):
+    # The text after the closing parenthesis starts at stat field 3 (state).
+    fields = Path(f"/proc/{pid}/stat").read_bytes().rsplit(b")", 1)[1].split()
+    return {"minflt": int(fields[10 - 3]), "majflt": int(fields[12 - 3])}
+
+
 def inspect(admin, path="/jobs"):
     view = json.loads(admin.call("/api/storage/inspect?bitmap=1&pointers=all&path=" + path))
     bits = base64.b64decode(view["bitmap"], validate=True)
@@ -42,6 +48,8 @@ def main():
         job = alice.submit("monitor.png", png(390, 385, 7), "invert", "normal")
         finish(admin, [job])
         time.sleep(1.05)
+        previous = {p["pid"]: p for p in first["resources"]["processes"]}
+        before = {pid: proc_faults(pid) for pid in previous}
         state = json.loads(admin.call("/api/state?resources=1"))
         stats = state["resources"]
         assert 0 <= stats["cpu"] <= 100 and stats["cores"] > 0
@@ -50,6 +58,11 @@ def main():
         assert {p["pid"] for p in stats["processes"]} == {state["disk"]["main_pid"]} | {
             worker["pid"] for worker in state["workers"]}
         assert all(p["cpu"] >= 0 and p["rss"] > 0 for p in stats["processes"])
+        for process in stats["processes"]:
+            pid = process["pid"]
+            after = proc_faults(pid)
+            for name in ("minflt", "majflt"):
+                assert 0 <= previous[pid][name] <= before[pid][name] <= process[name] <= after[name]
         bits, view = inspect(admin, f"/jobs/{job}/tiles/0.png")
         assert bits != initial and view["pointers"]
         path = f"/jobs/{job}/final.png"
@@ -63,7 +76,7 @@ def main():
         after, _ = inspect(admin)
         for i in view["pointers"] + result["pointers"] + result["index_blocks"]:
             assert not after[i // 8] & (1 << (i % 8))
-        print("PASS: host and process statistics, role checks, inode and bitmap allocation/release")
+        print("PASS: host and process statistics, Linux fault totals, role checks, inode and bitmap allocation/release")
 
 
 if __name__ == "__main__":

@@ -37,8 +37,20 @@
 .resource-history small {color:var(--muted)}
 .resource-history>div>div {flex-basis:100%; display:flex; gap:2px; height:36px; background:var(--well); align-items:end; justify-content:end}
 .resource-history i {background:var(--tone); min-height:2px; width:calc((100% - 58px) / 30); border-radius:2px 2px 0 0}
-.resource-processes {min-width:0; overflow-x:auto}
+.resource-processes {min-width:0; overflow-x:auto; container-type:inline-size}
 .resource-processes table {white-space:nowrap}
+.resource-processes .lab-note {margin:6px 0 0; font-size:13px}
+@container (max-width:540px) {
+  .resource-processes table {font-size:13px}
+  .resource-processes :is(th,td) {padding-inline:3px}
+}
+@container (max-width:420px) {
+  .resource-processes :is(table,tbody) {display:block; white-space:normal}
+  .resource-processes thead {position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%)}
+  .resource-processes tr {display:grid; grid-template-columns:1fr 1.35fr 1fr; gap:5px; padding:8px 0; border-bottom:1px solid var(--border)}
+  .resource-processes td {padding:0; border:0; overflow-wrap:anywhere}
+  .resource-processes td::before {display:block; content:attr(data-label); color:var(--muted); font-size:12px}
+}
 #server-resources.stale .resource-gauges {opacity:.4}
 #server-resources.stale summary strong::after {content:' · 已暂停';color:var(--amber)}
 .disk-live {grid-column:1/-1; font-size:14px}

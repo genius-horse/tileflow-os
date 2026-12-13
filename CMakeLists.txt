@@ -13,7 +13,8 @@ target_link_libraries(tileflow_core PUBLIC ${OpenCV_LIBS} Threads::Threads)
 target_compile_features(tileflow_core PUBLIC cxx_std_17)
 target_compile_options(tileflow_core PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(tileflow src/main.cpp src/service.cpp src/deadlock.cpp src/producer_consumer.cpp src/resources.cpp src/storage_cli.cpp src/seams.cpp src/control_client.cpp)
+add_executable(tileflow src/main.cpp src/service.cpp src/deadlock.cpp src/producer_consumer.cpp src/paging.cpp
+  src/resources.cpp src/storage_cli.cpp src/seams.cpp src/control_client.cpp)
 target_include_directories(tileflow SYSTEM PRIVATE third_party)
 target_link_libraries(tileflow PRIVATE tileflow_core)
 target_compile_options(tileflow PRIVATE -Wall -Wextra -Wpedantic)
@@ -40,5 +41,9 @@ if(BUILD_TESTING)
         PYTHONDONTWRITEBYTECODE=1 TILEFLOW_TEST_BINARY=$<TARGET_FILE:tileflow>
         ${Python3_EXECUTABLE} -m unittest discover
         -s ${CMAKE_CURRENT_SOURCE_DIR}/control -p test_*.py -v)
+    add_test(NAME paging
+      COMMAND ${CMAKE_COMMAND} -E env PYTHONDONTWRITEBYTECODE=1
+        ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/paging_acceptance.py
+        --binary $<TARGET_FILE:tileflow>)
   endif()
 endif()
