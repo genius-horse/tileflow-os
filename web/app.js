@@ -15,7 +15,7 @@ const eventLabels = {
   retry: '重新入队', requeue: '重新入队', requeued: '重新入队',
   worker_exit: '工作进程退出', worker_spawn: '工作进程启动', worker_start: '工作进程启动',
   worker_stop: '终止工作进程', worker_killed: '工作进程已终止',
-  policy_changed: '调度策略已切换',
+  jobs_deleted: '任务删除', policy_changed: '调度策略已切换',
 };
 const integerFormat = new Intl.NumberFormat('zh-CN');
 const clockFormat = new Intl.DateTimeFormat('zh-CN', {
@@ -24,6 +24,8 @@ const clockFormat = new Intl.DateTimeFormat('zh-CN', {
 
 let state = null;
 let selectedJob = null;
+let inspectingDuring = null;
+let suspendedPreview = null;
 let selectedTile = null;
 let selectedAttempt = null;
 let pendingJob = null;
@@ -106,9 +108,76 @@ function notify(message) {
   toastTimer = setTimeout(() => show('toast', false), 3800);
 }
 
-function connection(kind, text) {
-  byId('connection').dataset.connection = kind;
-  write('connection-label', text);
+// Only this random grouping key is shared. Authentication stays per tab.
+function browserKey() {
+  const name = 'tileflow-browser-v1';
+  const fresh = [...crypto.getRandomValues(new Uint8Array(16))]
+    .map(byte => byte.toString(16).padStart(2, '0')).join('');
+  try {
+    const saved = localStorage.getItem(name);
+    if (saved && /^[a-f0-9]{32}$/.test(saved)) return saved;
+    localStorage.setItem(name, fresh);
+  } catch { /* With storage blocked, show this page as its own browser. */ }
+  return fresh;
+}
+
+const browserId = browserKey();
+const presenceButton = byId('connection');
+const presencePanel = byId('presence-panel');
+
+function togglePresence(open) {
+  presencePanel.hidden = !open;
+  presenceButton.setAttribute('aria-expanded', String(open));
+}
+
+presenceButton.addEventListener('click', () => togglePresence(presencePanel.hidden));
+document.addEventListener('click', event => {
+  if (!presencePanel.hidden && !event.target.closest('.presence')) togglePresence(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && !presencePanel.hidden) {
+    togglePresence(false);
+    presenceButton.focus();
+  }
+});
+
+function connection(kind, text, online = []) {
+  syncMarkup('presence', [kind, text, online], () => {
+    presenceButton.dataset.connection = kind;
+    presenceButton.disabled = !online.length;
+    write('connection-label', online.length ? '在线 ' + online.length : text);
+    presenceButton.title = online.length ? '查看在线设备和登录角色' : text;
+    const list = byId('presence-list');
+    list.replaceChildren();
+    if (!online.length) {
+      togglePresence(false);
+      write('presence-total', '');
+      return;
+    }
+    const mine = online.find(tab => tab.current)?.device;
+    const devices = new Map();
+    for (const tab of online) {
+      if (!devices.has(tab.device)) devices.set(tab.device, []);
+      devices.get(tab.device).push(tab);
+    }
+    write('presence-total', devices.size + ' 台设备 · ' + online.length + ' 个标签页');
+    for (const [id, tabs] of [...devices].sort(([a], [b]) => a - b)) {
+      const group = node('div', 'presence-device');
+      const heading = node('div', 'presence-heading');
+      heading.append(node('strong', '', '设备 ' + id + (mine === id ? ' · 本机' : '')),
+        node('span', '', tabs[0].label));
+      group.append(heading);
+      for (const tab of tabs.sort((a, b) => a.username.localeCompare(b.username))) {
+        const row = node('div', 'presence-user');
+        const name = { alice: 'Alice', bob: 'Bob', admin: 'admin' }[tab.username] || tab.username;
+        row.append(node('span', 'account-avatar', name[0].toUpperCase()), node('strong', '', name),
+          node('span', '', tab.role === 'admin' ? '管理员' : '普通用户'));
+        if (tab.current) row.append(node('span', 'presence-current', '当前页'));
+        group.append(row);
+      }
+      list.append(group);
+    }
+  });
 }
 
 async function api(path, options) {
@@ -144,10 +213,19 @@ function stateRequestPath() {
   return '/api/state?' + query;
 }
 
-function nextSyncDelay() {
+function isActive(job) {
+  return job.status === 'running' || job.status === 'queued';
+}
+
+function hasRunningTile(job) {
+  return job.tiles.some(tile => tile.status === 'running');
+}
+
+function nextSyncDelay(elapsed) {
   if (document.hidden) return 2500;
   if (syncError) return 1700;
-  return state?.jobs?.some(job => job.status === 'running' || job.status === 'queued') ? 650 : 1500;
+  const busy = state?.jobs?.some(isActive) || state?.schedule_notices?.high.some(isActive);
+  return busy ? Math.max(150, 400 - elapsed) : 1500;
 }
 
 function mergeState(previous, incoming) {
@@ -159,6 +237,7 @@ function mergeState(previous, incoming) {
 
 function clearStateCaches() {
   clearImageAssets();
+  selectedJob = null; inspectingDuring = null; suspendedPreview = null;
   history.clear(); verifications.clear(); renderKeys.clear(); timeline = null;
   paintedJob = null; selectedTile = null; selectedAttempt = null; pendingJob = null; watchedStop = null;
   newestSeq = 0; nextTileRetry = Infinity;
@@ -169,9 +248,10 @@ let activeSync = null;
 
 async function sync(token) {
   if (activeSync === token) return;
+  const started = performance.now();
   activeSync = token;
   try {
-    const data = await api(stateRequestPath());
+    const data = await api(stateRequestPath(), { headers: { 'X-TileFlow-Browser': browserId } });
     if (token !== generation) return;
     if (state && (state.user.username !== data.user.username || state.user.role !== data.user.role)) {
       endSession(false);
@@ -181,14 +261,31 @@ async function sync(token) {
     const changedEpoch = Boolean(state && data.state_epoch !== state.state_epoch);
     const regressedSequence = Boolean(state && Number(data.last_seq) < newestSeq);
     if (changedEpoch || regressedSequence) clearStateCaches();
-    if (state && data.jobs_delta === false) { history.clear(); newestSeq = 0; }
+    if (state && data.jobs_delta === false) {
+      history.clear(); newestSeq = 0;
+      const remaining = new Set(data.jobs.map(job => job.id));
+      for (const id of verifications.keys()) if (!remaining.has(id)) verifications.delete(id);
+      if (suspendedPreview && !remaining.has(Number(suspendedPreview.id))) suspendedPreview = null;
+    }
     if (data.jobs_delta === true && (!state || changedEpoch || regressedSequence)) {
       state = null;
       throw new Error('任务状态版本已改变，正在重新读取完整数据。');
     }
     syncError = false;
-    connection('live', '已连接');
+    connection('live', '已连接', data.online);
+    const previousTime = changedEpoch || regressedSequence ? null : state?.server_time;
     state = mergeState(state, data);
+    // A short task may start and finish between polls. Never auto-open old
+    // results on login, refresh, or replacement of the server snapshot.
+    if (previousTime && !state.jobs.some(isActive)) {
+      const finished = data.jobs.reduce((latest, job) =>
+        job.finished > (latest?.finished ?? previousTime) ? job : latest, null);
+      if (finished && finished.id !== selectedJob) {
+        selectedJob = finished.id;
+        selectedTile = null;
+        selectedAttempt = null;
+      }
+    }
     for (const event of data.events || []) history.set(event.seq, event);
     newestSeq = Math.max(newestSeq, Number(data.last_seq) || 0);
     if (history.size > 4096) {
@@ -198,6 +295,7 @@ async function sync(token) {
     show('login', false);
     show('workspace', true);
     renderWorkspace();
+    renderScheduleNotices();
     window.TileFlowControl?.update(state);
     window.TileFlowLab?.update(state);
   } catch (error) {
@@ -207,15 +305,17 @@ async function sync(token) {
       return;
     }
     syncError = true;
+    show('schedule-notices', false);
     connection('error', '连接中断 · 重试中');
     if (!state) showError('login-error', error.message);
   } finally {
     if (activeSync === token) activeSync = null;
-    if (token === generation) scheduleSync(nextSyncDelay());
+    if (token === generation) scheduleSync(nextSyncDelay(performance.now() - started));
   }
 }
 
 function endSession(expired) {
+  connection('pending', '正在连接');
   window.TileFlowControl?.authenticationLost();
   generation += 1;
   window.TileFlowSession.clear();
@@ -226,6 +326,8 @@ function endSession(expired) {
   policyDraft = null; applyingPolicy = false;
   show('scheduler-policy-feedback', false);
   selectedJob = null;
+  inspectingDuring = null;
+  suspendedPreview = null;
   selectedTile = null;
   selectedAttempt = null;
   pendingJob = null;
@@ -245,7 +347,10 @@ function endSession(expired) {
   window.TileFlowSeams.select(null);
   history.clear();
   renderKeys.clear();
-  for (const id of ['upload-dialog', 'stop-dialog']) byId(id).close();
+  markedJobs.clear();
+  byId('manage-list').replaceChildren();
+  byId('delete-targets').replaceChildren();
+  for (const id of ['delete-dialog', 'jobs-dialog', 'upload-dialog', 'stop-dialog']) byId(id).close();
   for (const id of ['job-list', 'attempt-list', 'timeline-content', 'events-feed', 'queue-high', 'queue-normal', 'worker-list', 'disk-list']) {
     byId(id).replaceChildren();
   }
@@ -253,6 +358,8 @@ function endSession(expired) {
   byId('download-result').removeAttribute('href');
   for (const id of ['tile-preview', 'grid-preview']) byId(id).width = 1;
   show('toast', false);
+  show('schedule-notices', false);
+  byId('schedule-notices').replaceChildren();
   show('workspace', false);
   show('login', true);
   showError('login-error', expired ? '登录状态已失效，请重新选择账户。' : '');
@@ -270,7 +377,24 @@ function tileForSelection(job) {
   return job?.tiles?.find((tile) => String(tile.id) === String(selectedTile));
 }
 
+// A job can stay "running" while all workers have moved to another job.
+// Users without the admin worker list can still see their own running tiles.
+function livePreviewJob(snapshot) {
+  const active = snapshot.jobs.filter(isActive);
+  const assigned = new Set((snapshot.workers || []).map(worker => worker.job));
+  const working = active.filter(job => assigned.has(job.id) ||
+    job.tiles?.some(tile => tile.status === 'running'));
+  // Use a stable order when multiple jobs run together, even across tabs.
+  const running = active.filter(job => job.status === 'running');
+  const candidates = working.length ? working : running.length ? running : active;
+  return candidates.sort((a, b) =>
+    Number(b.priority === 'high') - Number(a.priority === 'high') ||
+    a.submitted - b.submitted || Number(a.id) - Number(b.id))[0];
+}
+
 function selectJob(jobId, tileId = null, attemptId = null) {
+  const live = livePreviewJob(state);
+  inspectingDuring = live && String(live.id) !== String(jobId) ? live.id : null;
   if (String(selectedJob) !== String(jobId) || tileId !== null) selectedTile = tileId;
   selectedJob = jobId;
   selectedAttempt = attemptId;
@@ -294,21 +418,30 @@ function renderWorkspace() {
   show('system', admin);
   show('experiment-lab', admin);
   const jobs = [...(state.jobs || [])].sort((a, b) => b.submitted - a.submitted || Number(b.id) - Number(a.id));
+  const live = livePreviewJob(state);
+  if (inspectingDuring !== live?.id || !jobForSelection()) inspectingDuring = null;
   if (pendingJob) {
     const pending = pendingJob.id !== undefined
       ? jobs.find((job) => String(job.id) === String(pendingJob.id))
       : jobs.find((job) => job.name === pendingJob.name && !pendingJob.previous.has(String(job.id)));
     if (pending) {
       pendingJob = null;
-      selectedJob = pending.id;
+      inspectingDuring = null;
+      selectedJob = live?.id ?? pending.id;
       selectedTile = null;
       selectedAttempt = null;
     }
+  }
+  if (live && inspectingDuring === null && selectedJob !== live.id) {
+    selectedJob = live.id;
+    selectedTile = null;
+    selectedAttempt = null;
   }
   if (watchedStop) {
     const exit = [...history.values()].find((event) => event.type === 'worker_exit' &&
       Number(event.pid) === watchedStop.pid && Number(event.seq) > watchedStop.after);
     if (exit && jobs.some((job) => job.id === exit.job)) {
+      inspectingDuring = live && live.id !== exit.job ? live.id : null;
       selectedJob = exit.job;
       selectedTile = exit.tile;
       selectedAttempt = null;
@@ -322,11 +455,15 @@ function renderWorkspace() {
     }
   }
   if (!jobForSelection()) {
-    selectedJob = jobs[0]?.id ?? null;
+    // No selection is the idle sample, even if this account has history.
+    selectedJob = null;
     selectedTile = null;
+    selectedAttempt = null;
   }
+  show('follow-job', inspectingDuring !== null);
   const job = jobForSelection();
   if (!tileForSelection(job)) selectedTile = job?.tiles?.[0]?.id ?? null;
+  refreshStorage();
   renderJobList(jobs, admin);
   renderJob(job);
   renderTimeline(job);
@@ -372,12 +509,15 @@ function renderJob(job) {
   const download = byId('download-result');
   const complete = job.status === 'done';
   renderVerification(job);
-  write('job-name', job.name);
+  write('job-name', `#${job.id} · ${job.name}`);
   byId('job-name').title = job.name;
   write('job-operation', operationLabels[job.op] || job.op);
   write('job-priority', job.priority === 'high' ? '高' : '普通');
   write('job-progress-label', `${job.done} / ${job.total}`);
-  setStatus('job-status', job.status);
+  // The scheduler keeps the job active between tile assignments.
+  if (isActive(job) && !hasRunningTile(job)) {
+    setStatus('job-status', 'queued', { queued: '等待派发' });
+  } else setStatus('job-status', job.status);
   show('job-recovery', Boolean(job.recovery));
   if (job.recovery) {
     const recovery = job.recovery;
@@ -395,12 +535,25 @@ function renderJob(job) {
   } else {
     download.removeAttribute('href');
   }
+  if (suspendedPreview && !state.jobs.some(item =>
+    String(item.id) === suspendedPreview.id && item.status === 'running')) suspendedPreview = null;
   if (paintedJob !== id) {
+    // Keep at most one interrupted preview so returning doesn't re-fetch
+    // every completed tile. Cache only decoded images, never request handles.
+    const previous = state.jobs.find(item => String(item.id) === paintedJob);
+    const resume = suspendedPreview?.id === id ? suspendedPreview : null;
+    if (resume) suspendedPreview = null;
+    if (previous?.status === 'running' && previous.width * previous.height <= 4096 * 1024) {
+      const images = new Map();
+      for (const [key, entry] of tiles) if (entry.image) images.set(key, entry.image);
+      suspendedPreview = { id: paintedJob, images };
+    }
     clearImageAssets();
+    if (resume) for (const [key, image] of resume.images) tiles.set(key, { image });
     paintedJob = id;
     nextTileRetry = Infinity;
     show('source-error', false);
-    void loadSourceImage(job);
+    if (!complete) void loadSourceImage(job, true);
     const shrink = Math.min(1, 2048 / Math.max(job.width, job.height));
     for (const canvas of [byId('tile-preview'), byId('grid-preview')]) {
       canvas.width = Math.max(1, Math.round(job.width * shrink));
@@ -538,6 +691,7 @@ function setMode(value) {
   show('source-error', mode !== 'tiles' && Boolean(sourceAsset?.failed));
   for (const item of all('[data-mode][aria-pressed]')) item.setAttribute('aria-pressed', String(item.dataset.mode === mode));
   const job = jobForSelection();
+  if (job && mode !== 'tiles' && (!sourceAsset || sourceAsset.preview)) void loadSourceImage(job);
   if (job) renderCanvases(job);
 }
 
@@ -557,7 +711,11 @@ function clearImageAssets() {
   for (const url of assetUrls) URL.revokeObjectURL(url);
   assetUrls.clear(); sourceAsset = null; downloadRequest = null;
   for (const entry of tiles.values()) {
-    if (entry.pendingImage) { entry.pendingImage.onload = null; entry.pendingImage.onerror = null; entry.pendingImage.removeAttribute('src'); }
+    if (entry.pendingImage && !entry.image) {
+      entry.pendingImage.onload = null;
+      entry.pendingImage.onerror = null;
+      entry.pendingImage.removeAttribute('src');
+    }
   }
   tiles.clear();
   if (canvasTimer !== null) { clearTimeout(canvasTimer); canvasTimer = null; }
@@ -579,7 +737,7 @@ function queueCanvasRender() {
       if (session === generation && epoch === assetGeneration) renderCanvases(jobForSelection());
     });
     canvasFrame = scheduledFrame;
-  }, 50);
+  }, 24);
   canvasTimer = scheduledTimer;
 }
 
@@ -592,13 +750,13 @@ async function authenticatedBlob(path, controller) {
   return response.blob();
 }
 
-async function loadSourceImage(job) {
+async function loadSourceImage(job, preview = false) {
   const session = generation; const epoch = assetGeneration; const jobId = String(job.id);
   const controller = new AbortController(); assetRequests.add(controller);
-  const asset = { session, epoch, jobId, url: null, failed: false }; sourceAsset = asset;
+  const asset = { session, epoch, jobId, url: null, failed: false, preview }; sourceAsset = asset;
   const current = () => session === generation && epoch === assetGeneration && paintedJob === jobId && sourceAsset === asset;
   try {
-    const blob = await authenticatedBlob(`/api/jobs/${encodeURIComponent(jobId)}/source`, controller);
+    const blob = await authenticatedBlob(`/api/jobs/${encodeURIComponent(jobId)}/source${preview ? '?preview=1' : ''}`, controller);
     if (!current()) return;
     asset.url = assetUrl(blob);
     byId('source-preview').src = asset.url;
@@ -635,7 +793,7 @@ async function downloadResult(event) {
 }
 
 function imageForTile(job, tile) {
-  const key = String(tile.id);
+  const key = tile ? String(tile.id) : 'result';
   const existing = tiles.get(key);
   if (existing && (!existing.retryAfter || existing.retryAfter > Date.now())) return existing.image;
   if (existing?.url) releaseAssetUrl(existing.url);
@@ -647,6 +805,7 @@ function imageForTile(job, tile) {
   entry.pendingImage = image;
   image.onload = () => {
     if (!current()) return;
+    image.onload = image.onerror = null;
     entry.image = image;
     assetRevision += 1;
     queueCanvasRender();
@@ -659,7 +818,8 @@ function imageForTile(job, tile) {
   };
   tiles.set(key, entry);
   const controller = new AbortController(); assetRequests.add(controller);
-  void authenticatedBlob(`/api/jobs/${encodeURIComponent(jobId)}/tiles/${encodeURIComponent(tile.id)}`, controller).then(blob => {
+  const path = tile ? 'tiles/' + encodeURIComponent(tile.id) : 'result';
+  void authenticatedBlob(`/api/jobs/${encodeURIComponent(jobId)}/${path}?preview=1`, controller).then(blob => {
     if (!current()) return;
     entry.url = assetUrl(blob); image.src = entry.url;
   }).catch(error => {
@@ -670,7 +830,7 @@ function imageForTile(job, tile) {
   return null;
 }
 
-const placeholder = { queued: '#151528b8', running: '#c68b38a8', failed: '#af4557a6', done: '#2a6c57' };
+const placeholder = { queued: '#151528b8', running: '#c68b38a8', failed: '#af4557a6', done: '#151528b8' };
 
 function renderCanvases(job) {
   if (!job?.tiles?.length) return;
@@ -685,26 +845,40 @@ function renderCanvases(job) {
   const lines = grid.getContext('2d');
   const scaleX = committed.width / job.width;
   const scaleY = committed.height / job.height;
-  surface.clearRect(0, 0, committed.width, committed.height);
   lines.clearRect(0, 0, grid.width, grid.height);
   lines.lineWidth = Math.max(1, grid.width / 675);
   lines.strokeStyle = '#e2dbff38';
   const original = byId('source-preview');
   const hasOriginal = original.complete && original.naturalWidth > 0;
-  if (mode === 'tiles' && hasOriginal) surface.drawImage(original, 0, 0, committed.width, committed.height);
+  // Open completed jobs with one preview. A live job keeps its already
+  // painted tiles, including when its last few responses are still in flight.
+  const whole = job.status === 'done' && (!tiles.size || tiles.has('result'));
+  if (whole) {
+    const image = imageForTile(job, null);
+    if (image) surface.drawImage(image, 0, 0, committed.width, committed.height);
+  }
   for (const tile of job.tiles) {
     const x = Math.round(tile.x * scaleX);
     const y = Math.round(tile.y * scaleY);
     const w = Math.round((tile.x + tile.w) * scaleX) - x;
     const h = Math.round((tile.y + tile.h) * scaleY) - y;
+    if (mode === 'tiles') lines.strokeRect(x, y, w, h);
+    if (whole) continue;
+    const entry = tiles.get(String(tile.id));
+    if (tile.status === 'done' && entry?.painted) continue;
     const image = tile.status === 'done' ? imageForTile(job, tile) : null;
     if (image) {
       surface.drawImage(image, x, y, w, h);
+      entry.painted = true;
     } else {
+      surface.clearRect(x, y, w, h);
+      if (mode === 'tiles' && hasOriginal) {
+        const sx = original.naturalWidth / job.width, sy = original.naturalHeight / job.height;
+        surface.drawImage(original, tile.x * sx, tile.y * sy, tile.w * sx, tile.h * sy, x, y, w, h);
+      }
       surface.fillStyle = mode === 'tiles' ? placeholder[tile.status] || placeholder.queued : '#161629';
       surface.fillRect(x, y, w, h);
     }
-    if (mode === 'tiles') lines.strokeRect(x, y, w, h);
   }
   for (const { retryAfter } of tiles.values()) {
     if (retryAfter) nextTileRetry = Math.min(nextTileRetry, retryAfter);
@@ -816,7 +990,76 @@ function renderSystem() {
   });
 }
 
+// The server includes these summaries even when a user's private job delta is empty.
+function renderScheduleNotices() {
+  const { high = [], stops = [] } = state.schedule_notices || {};
+  const admin = state.user.role === 'admin';
+  const lines = [];
+  const current = high.filter(isActive);
+  const highJob = current[0] || high[0];
+  if (highJob) {
+    const { status, time, job } = highJob;
+    const label = (highJob.admin ? '管理员插入的高优任务' : '高优任务') + (job ? ' #' + job + ' ' : '');
+    const phase = { queued: '等待派发', running: '正在执行', done: '已完成', failed: '执行失败' }[status];
+    const policy = window.TileFlowProcessVisuals.policies[state.policy] || state.policy;
+    let detail = label + phase + '。';
+    if (current.length > 1) {
+      const running = current.filter(n => n.status === 'running').length;
+      detail = '共有 ' + current.length + ' 个高优任务，' + running + ' 个执行中，' +
+        (current.length - running) + ' 个等待派发。';
+    }
+    const normal = state.jobs.filter(j => j.priority === 'normal' && isActive(j));
+    if (normal.length) {
+      const working = normal.filter(hasRunningTile).length;
+      const subject = admin ? '普通任务' : '你的普通任务';
+      if (working && working < normal.length)
+        detail += subject + '中有 ' + working + ' 个正在处理，其余等待派发。';
+      else detail += subject + (working ? '正在处理。' : '正在等待派发，已完成的图块会保留。');
+    } else if (isActive(highJob)) {
+      detail += '当前策略为' + policy + '。';
+    }
+    const tone = isActive(highJob) ? 'priority' : status;
+    lines.push([tone, isActive(highJob) ? '高优调度' : '高优任务结束', detail, time]);
+  }
+  if (stops.length) {
+    // Prefer an affected user's own interrupted tile over unrelated incidents.
+    const own = stops.filter(n => n.job);
+    const candidates = own.length ? own : stops;
+    const stop = candidates.find(n => isActive(n) || n.status === 'stopping') || candidates[0];
+    const { status, time, job, tile, pid } = stop;
+    const worker = pid ? '工作进程 PID ' + pid : '一个工作进程';
+    const target = job ? '任务 #' + job + ' 的图块 ' + tile + ' ' : '受影响的图块';
+    const labels = {
+      stopping: ['正在终止', '正在确认提交状态。'],
+      queued: ['图块重新排队', '已重新入队，等待自动重试。'],
+      running: ['图块重试中', '已由其他进程接手。'],
+      recovered: ['重试成功', '已重新计算并提交。'],
+      committed: ['图块已提交', '已在进程退出前提交，无需重试。'],
+      failed: ['任务失败', '未能完成。'],
+    };
+    const [title, result] = labels[status];
+    const action = status === 'stopping' ? '管理员请求终止' : '管理员终止了';
+    const tone = status === 'failed' ? 'failed' : ['recovered', 'committed'].includes(status) ? 'done' : 'stop';
+    const count = stops.length > 1 ? '（近期共 ' + stops.length + ' 次）' : '';
+    lines.push([tone, title, action + worker + '。' + target + result + count, time]);
+  }
+  show('schedule-notices', lines.length > 0);
+  syncMarkup('schedule-notices', lines, () => {
+    const rows = lines.map(([tone, title, detail, time]) => {
+      const row = node('div', 'schedule-notice');
+      row.dataset.tone = tone;
+      const stamp = node('time', '', prettyTime(time).slice(0, 8));
+      stamp.dateTime = new Date(time).toISOString();
+      stamp.title = '操作时间';
+      row.append(node('strong', '', title), node('span', '', detail), stamp);
+      return row;
+    });
+    byId('schedule-notices').replaceChildren(...rows);
+  });
+}
+
 function renderEvents() {
+  if (!byId('events-feed').closest('details').open) return;
   const events = [...history.values()].sort((a, b) => b.seq - a.seq).slice(0, 180);
   write('event-count', `最近 ${events.length} 条`);
   syncMarkup('events', events, () => {
@@ -853,9 +1096,19 @@ function setFile(file) {
 
 async function sampleFile(priority) {
   const high = priority === 'high';
-  const response = await window.TileFlowSession.fetch(high ? '/demo-priority.jpg' : '/demo-workbench.jpg');
+  const response = await window.TileFlowSession.fetch('/demo-workbench.jpg');
   if (!response.ok) throw new Error('样例加载失败');
-  return new File([await response.blob()], high ? '高优样例.jpg' : '湖山样例.jpg', { type: 'image/jpeg' });
+  // At the classroom server's 128 px tile size: 12×9 normal, 6×5 high.
+  const canvas = document.createElement('canvas');
+  canvas.width = high ? 768 : 1536;
+  canvas.height = high ? 576 : 1152;
+  const original = await createImageBitmap(await response.blob());
+  try {
+    canvas.getContext('2d').drawImage(original, 0, 0, canvas.width, canvas.height);
+  } finally { original.close(); }
+  const jpeg = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.92));
+  if (!jpeg) throw new Error('生成样例失败，请重试。');
+  return new File([jpeg], high ? '高优样例.jpg' : '湖山样例.jpg', { type: 'image/jpeg' });
 }
 
 async function submitJob(fields, file, session) {
@@ -870,10 +1123,11 @@ async function submitJob(fields, file, session) {
 }
 
 function refreshDemoButtons() {
-  byId('demo-normal').disabled = Boolean(demoInFlight);
+  const full = state?.capacity?.level === 'critical';
+  byId('demo-normal').disabled = full || Boolean(demoInFlight);
   const high = byId('demo-high');
-  high.disabled = Boolean(demoInFlight) || !(state?.queues?.normal?.length > 0);
-  high.title = high.disabled && !demoInFlight ? '普通队列中有等待图块时可插入高优样例' : '';
+  high.disabled = full || Boolean(demoInFlight) || !(state?.queues?.normal?.length > 0);
+  high.title = full ? '请先释放磁盘空间' : high.disabled && !demoInFlight ? '普通队列中有等待图块时可插入高优样例' : '';
 }
 
 async function runSample(priority) {
@@ -915,6 +1169,153 @@ function bindDialog(dialog) {
     if (dialog.dataset.busy) event.preventDefault();
   });
 }
+
+const manager = byId('jobs-dialog');
+const deletion = byId('delete-dialog');
+const markedJobs = new Set();
+let deleteBatch = null;
+bindDialog(manager);
+bindDialog(deletion);
+
+function storageSize(blocks) {
+  const kib = blocks * (state.capacity.block_size / 1024);
+  return kib < 1024 ? kib + ' KiB' : (kib / 1024).toFixed(2) + ' MiB';
+}
+
+function refreshStorage() {
+  const cap = state.capacity;
+  if (!cap) return;
+  const full = cap.level === 'critical';
+  const text = full ? '已暂停新任务，请在任务管理中释放空间。' : '建议在任务管理中清理历史任务。';
+  const alert = byId('space-alert');
+  alert.dataset.level = cap.level;
+  showError('space-alert', cap.level === 'normal' ? '' : '数据块已用 ' + cap.percent + '%，' + text);
+  for (const open of all('[data-open-upload]')) open.disabled = full;
+  if (!byId('upload-dialog').dataset.busy) byId('submit-job').disabled = full;
+  if (full && byId('upload-dialog').open) showError('upload-error', text);
+  if (!manager.open) return;
+  const admin = state.user.role === 'admin';
+  write('manager-scope', (admin ? '全部用户' : '我的任务') + ' · ' + state.jobs.length + ' 个任务');
+  byId('space-summary').dataset.level = cap.level;
+  write('space-used', '数据块已用 ' + cap.percent + '%');
+  write('space-free', '可用 ' + storageSize(cap.free_blocks) + ' / ' + storageSize(cap.data_blocks));
+  byId('space-progress').max = cap.data_blocks;
+  byId('space-progress').value = cap.data_blocks - cap.free_blocks;
+  write('space-rule', full ? '已暂停新任务，释放空间后自动恢复。'
+    : '使用率达到 80% 时提醒，达到 95% 时暂停提交新任务。');
+  const valid = new Set(state.jobs.filter(job => job.deletable).map(job => job.id));
+  for (const id of markedJobs) if (!valid.has(id)) markedJobs.delete(id);
+  syncMarkup('manage-list', state.jobs.map(job => [job.id, job.status, job.deletable]), () => {
+    const rows = state.jobs.map(job => {
+      const row = node('label', 'manage-row');
+      const box = node('input');
+      box.type = 'checkbox';
+      box.value = String(job.id);
+      box.checked = markedJobs.has(job.id);
+      box.disabled = !job.deletable;
+      const info = node('div');
+      const heading = node('strong', '', '#' + job.id + ' · ' + job.name);
+      heading.title = heading.textContent;
+      const details = [admin && job.owner, statusLabels[job.status], operationLabels[job.op],
+        new Date(job.submitted).toLocaleString('zh-CN', { month: 'numeric', day: 'numeric',
+          hour: '2-digit', minute: '2-digit' })].filter(Boolean);
+      info.append(heading, node('small', '', details.join(' · ')));
+      const size = node('span', 'manage-size');
+      size.dataset.id = String(job.id);
+      row.append(box, info, size);
+      return row;
+    });
+    byId('manage-list').replaceChildren(...(rows.length ? rows : [node('p', 'muted', '暂无任务')]));
+  });
+  const sizes = new Map(state.jobs.map(job => [job.id, job.allocated_blocks]));
+  for (const size of all('.manage-size')) {
+    const blocks = sizes.get(Number(size.dataset.id));
+    if (size.dataset.blocks === String(blocks)) continue;
+    size.textContent = storageSize(blocks);
+    size.title = blocks + ' 个数据块（含目录与索引块）';
+    size.dataset.blocks = String(blocks);
+  }
+  updateMarked();
+}
+
+function updateMarked() {
+  const count = state.jobs.filter(job => job.deletable).length;
+  const allBox = byId('select-finished');
+  allBox.disabled = !count;
+  allBox.checked = count > 0 && count === markedJobs.size;
+  allBox.indeterminate = markedJobs.size > 0 && markedJobs.size < count;
+  byId('delete-selected').disabled = !markedJobs.size;
+  byId('clear-finished').disabled = !state.jobs.some(job => job.status === 'done' && job.deletable);
+  const blocks = state.jobs.reduce((sum, job) => sum + (markedJobs.has(job.id) ? job.allocated_blocks : 0), 0);
+  write('manage-total', markedJobs.size ? '已选 ' + markedJobs.size + ' 项 · 约 ' + storageSize(blocks) : '运行中和排队中的任务受保护');
+}
+
+byId('manage-jobs').addEventListener('click', () => {
+  markedJobs.clear();
+  renderKeys.delete('manage-list');
+  show('manage-result', false);
+  manager.showModal();
+  refreshStorage();
+  byId('manage-list').scrollTop = 0;
+});
+byId('manage-list').addEventListener('change', event => {
+  const id = Number(event.target.value);
+  if (event.target.checked) markedJobs.add(id);
+  else markedJobs.delete(id);
+  show('manage-result', false);
+  updateMarked();
+});
+byId('select-finished').addEventListener('change', event => {
+  markedJobs.clear();
+  for (const box of all('#manage-list input:enabled')) {
+    box.checked = event.target.checked;
+    if (box.checked) markedJobs.add(Number(box.value));
+  }
+  show('manage-result', false);
+  updateMarked();
+});
+
+function confirmBatch(completedOnly) {
+  // Freeze explicit IDs. A task completing while this dialog is open stays safe.
+  const jobs = state.jobs.filter(job => job.deletable &&
+    (completedOnly ? job.status === 'done' : markedJobs.has(job.id)));
+  if (!jobs.length) return;
+  deleteBatch = { epoch: state.state_epoch, ids: jobs.map(job => job.id) };
+  const size = storageSize(jobs.reduce((sum, job) => sum + job.allocated_blocks, 0));
+  write('delete-title', completedOnly ? '清理全部已完成任务？' : '确认删除所选任务？');
+  write('delete-description', '将删除 ' + jobs.length + ' 个任务，预计释放 ' + size + '。');
+  byId('delete-targets').replaceChildren(...jobs.map(job =>
+    node('p', '', '#' + job.id + ' · ' + job.owner + ' · ' + job.name)));
+  showError('delete-error', '');
+  deletion.showModal();
+}
+byId('clear-finished').addEventListener('click', () => confirmBatch(true));
+byId('delete-selected').addEventListener('click', () => confirmBatch(false));
+byId('confirm-delete').addEventListener('click', async () => {
+  if (!deleteBatch || deletion.dataset.busy) return;
+  const session = generation;
+  deletion.dataset.busy = 'true';
+  byId('confirm-delete').disabled = true;
+  try {
+    const result = await api('/api/jobs/delete', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(deleteBatch),
+    });
+    if (session !== generation) return;
+    deletion.close();
+    markedJobs.clear();
+    renderKeys.delete('manage-list');
+    write('manage-result', '已删除 ' + result.deleted + ' 项，释放 ' + storageSize(result.freed_blocks) +
+      '（' + result.freed_blocks + ' 个数据块、' + result.freed_inodes + ' 个 inode）。');
+    show('manage-result', true);
+    scheduleSync(0);
+  } catch (error) {
+    if (session === generation) showError('delete-error', error.message);
+  } finally {
+    delete deletion.dataset.busy;
+    byId('confirm-delete').disabled = false;
+  }
+});
+deletion.addEventListener('close', () => { deleteBatch = null; });
 
 const loginForm = byId('login-form');
 const loginDialog = byId('login-dialog');
@@ -1117,6 +1518,7 @@ originalPreview.addEventListener('error', () => {
   sourceAsset.failed = true; show('source-error', mode !== 'tiles');
 });
 byId('download-result').addEventListener('click', downloadResult);
+byId('events-feed').closest('details').addEventListener('toggle', renderEvents);
 for (const control of all('[data-mode][aria-pressed]')) control.addEventListener('click', () => setMode(control.dataset.mode));
 byId('compare-position').addEventListener('input', (event) => {
   byId('image-frame').style.setProperty('--split', `${event.target.value}%`);
@@ -1151,6 +1553,10 @@ const stopDialog = byId('stop-dialog');
 for (const dialog of [uploadDialog, stopDialog]) bindDialog(dialog);
 for (const control of all('[data-open-upload]')) control.addEventListener('click', openUpload);
 byId('demo-normal').addEventListener('click', () => runSample('normal'));
+byId('follow-job').addEventListener('click', () => {
+  inspectingDuring = null;
+  renderWorkspace();
+});
 byId('verify-result').addEventListener('click', verifyResult);
 byId('trace-window').addEventListener('change', () => renderTimeline(jobForSelection()));
 byId('trace-arrival').addEventListener('change', () => renderTimeline(jobForSelection()));
@@ -1205,7 +1611,7 @@ byId('upload-form').addEventListener('submit', async (event) => {
     if (session === generation) showError('upload-error', error.message);
   } finally {
     delete uploadDialog.dataset.busy;
-    submit.disabled = false;
+    submit.disabled = state?.capacity?.level === 'critical';
   }
 });
 
@@ -1238,4 +1644,14 @@ void refreshLoginOptions();
 sync(generation);
 document.addEventListener('visibilitychange', () => {
   if (state || window.TileFlowSession.current()) scheduleSync(document.hidden ? 2500 : 0);
+});
+
+// A refresh can fork a fresh bearer. Retire only this document's presence,
+// keeping its grant usable for session restore and duplicated tabs.
+window.addEventListener('pagehide', () => {
+  if (!state?.online || !window.TileFlowSession.current()) return;
+  void window.TileFlowSession.fetch('/api/session/leave', { method: 'POST', keepalive: true }).catch(() => {});
+});
+window.addEventListener('pageshow', event => {
+  if (event.persisted && state) scheduleSync(0);
 });

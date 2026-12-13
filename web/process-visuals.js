@@ -110,118 +110,6 @@ window.TileFlowProcessVisuals = (() => {
     return handle;
   }
 
-  function cache(result, model = {}, options = {}) {
-    const root = section('② 看缓存怎么变');
-    root.className += ' cache-replay';
-    if (result.title) root.append(el('p', result.title, 'cache-scene'));
-    const trials = result.trials || [];
-    if (!trials.some(trial => Array.isArray(trial.steps))) {
-      root.append(empty('这份旧记录仅包含汇总。重新运行容量对比后，可查看每次命中、未命中与淘汰。'));
-      return { element: root, dispose() {} };
-    }
-    const recommended = Number(result.default_capacity ?? (result.scenario ? 8 : 2));
-    model.capacity = trials.some(trial => trial.capacity === Number(model.capacity)) ? Number(model.capacity)
-      : trials.some(trial => trial.capacity === recommended) ? recommended : trials[0]?.capacity || 0;
-    root.append(el('p', '选择要看的缓存大小', 'cache-capacity-label'));
-    const capacities = el('div', undefined, 'cache-capacity-picker');
-    capacities.setAttribute('role', 'group'); capacities.setAttribute('aria-label', '回放缓存容量');
-    const capacityButtons = trials.map(trial => {
-      const item = button(trial.capacity ? `${trial.capacity} 格` : '不缓存', () => {
-        if (model.capacity === trial.capacity) return;
-        model.capacity = trial.capacity; model.index = 0; mountTrial();
-        if (typeof options.onCapacityChange === 'function') options.onCapacityChange(model.capacity);
-      });
-      item.className += ' cache-capacity-button'; item.setAttribute('aria-label', `回放缓存容量 ${trial.capacity} 块`);
-      capacities.append(item); return { item, value: trial.capacity };
-    });
-    root.append(capacities);
-    const stage = el('div', undefined, 'cache-stage'); root.append(stage);
-    let playback = null;
-    function mountTrial() {
-      playback?.dispose(); stage.replaceChildren();
-      const trial = trials.find(item => item.capacity === model.capacity) || trials[0];
-      const steps = trial.steps || [];
-      capacityButtons.forEach(({ item, value }) => item.setAttribute('aria-pressed', String(value === trial.capacity)));
-      const current = el('div', undefined, 'cache-current');
-      const request = el('strong', '—', 'cache-request');
-      const explanation = el('p', '', 'cache-explanation'); explanation.setAttribute('role', 'status');
-      const currentText = el('div', undefined, 'cache-current-text'); currentText.append(el('span', '当前读取', 'cache-eyebrow'), explanation);
-      current.append(request, currentText);
-      const cacheHeading = el('div', undefined, 'cache-order'); cacheHeading.append(el('strong', '读取后的缓存'), el('span', '刚用过 → 最久没用'));
-      const slots = el('div', undefined, 'cache-slots'); slots.setAttribute('aria-label', '读取后的缓存，按刚用过到最久没用排列');
-      const slotNodes = Array.from({ length: trial.capacity }, () => {
-        const slot = el('div', '空', 'cache-slot'); slots.append(slot); return slot;
-      });
-      if (!trial.capacity) slots.append(el('p', '不保留缓存，每次都读磁盘。', 'cache-no-storage'));
-      const totals = el('div', undefined, 'cache-counts');
-      function count(label, kind) {
-        const item = el('div', undefined, 'cache-count'); item.dataset.kind = kind;
-        const value = el('strong', '0'); item.append(value, el('span', label)); totals.append(item); return value;
-      }
-      const hits = count('直接从缓存找到', 'hit'); const misses = count('需要读取磁盘', 'miss');
-      const progress = el('p', '', 'cache-progress');
-      stage.append(current, cacheHeading, slots, totals, progress);
-
-      const details = el('details', undefined, 'cache-details'); details.append(el('summary', '查看完整访问序列和技术细节'));
-      const technical = el('div', undefined, 'cache-technical');
-      const physical = el('p', '', 'cache-physical'); const before = el('p'); const after = el('p'); const statistics = el('p');
-      technical.append(physical, before, after, statistics,
-        el('p', 'LRU 会先替换最久没用的块。这里按刚用过到最久没用排列（MRU → LRU），从左到右、逐行阅读；命中后也会把该块移到最前面。'),
-        el('p', `每块 ${result.block_bytes || 4096} 字节。每种容量都从空缓存开始，使用同一访问序列。`));
-      const sequence = el('div', undefined, 'cache-full-sequence'); sequence.setAttribute('aria-label', '完整访问序列，点击定位回放');
-      const chips = (result.trace || steps.map(step => step.request)).map((value, index) => {
-        const chip = button(`块 ${value}`, () => playback.seek(index + 1));
-        chip.title = `第 ${index + 1} 次访问块 ${value}`; sequence.append(chip); return chip;
-      });
-      technical.append(el('h4', '完整访问序列 · 点击定位'), sequence);
-      if (Array.isArray(result.logical_blocks)) {
-        const mapping = el('div', undefined, 'cache-mapping'); mapping.append(el('h4', '编号与实际存储位置'));
-        for (const block of result.logical_blocks) mapping.append(el('p', `块 ${block.id} → ${block.path} · 物理数据块 ${block.physical_block}`));
-        technical.append(mapping);
-      }
-      details.append(technical);
-      playback = player(steps.length, model, index => {
-        const step = index ? steps[index - 1] : null;
-        chips.forEach((chip, i) => {
-          chip.dataset.current = String(i === index - 1);
-          chip.setAttribute('aria-pressed', String(i === index - 1));
-        });
-        text(request, step ? `块 ${step.request}` : '—');
-        if (!step) {
-          text(explanation, '缓存还是空的。点击播放，看看每次读取后会留下什么。');
-          current.dataset.outcome = 'initial'; text(physical, '尚未读取。');
-        } else {
-          text(explanation, step.hit ? `缓存里就有块 ${step.request}，直接取用，再移到“刚用过”的一端。`
-            : trial.capacity === 0 ? `容量为 0，需要从磁盘读取块 ${step.request}，读取后不保留。`
-              : step.evicted !== null && step.evicted !== undefined
-                ? `缓存里没有块 ${step.request}，要读磁盘；缓存已满，换掉最久没用的块 ${step.evicted}。`
-                : `缓存里没有块 ${step.request}，读磁盘后放进空位。`);
-          current.dataset.outcome = step.hit ? 'hit' : 'miss';
-          text(physical, `第 ${step.index} 次真实读取：块 ${step.request} → 物理数据块 ${step.physical_block}`);
-        }
-        slotNodes.forEach((slot, position) => {
-          const value = step?.after?.[position];
-          text(slot, value === undefined ? '空' : `块 ${value}`);
-          slot.dataset.empty = String(value === undefined); slot.dataset.requested = String(value !== undefined && value === step?.request);
-          slot.setAttribute('aria-label', `位置 ${position + 1}，${value === undefined ? '空' : '块 ' + value}`);
-        });
-        text(hits, step?.hits || 0); text(misses, step?.misses || 0);
-        text(progress, '以上次数统计到当前回放步骤');
-        const describe = values => values.length ? values.map(value => `块 ${value}`).join(' → ') : '空';
-        text(before, `读取前：${describe(step?.before || [])}`); text(after, `读取后：${describe(step?.after || [])}`);
-        const reads = Number(step?.hits || 0) + Number(step?.misses || 0);
-        const rate = reads ? (100 * Number(step.hits) / reads).toFixed(1) + '%' : '—';
-        const evicted = step?.evicted === null || step?.evicted === undefined ? '无' : `块 ${step.evicted}`;
-        const evictions = steps.slice(0, index).filter(item => item.evicted !== null && item.evicted !== undefined).length;
-        text(statistics, `本次替换：${evicted} · 累计替换 ${evictions} 次 · 截至当前命中率 ${rate}`);
-      });
-      stage.append(playback.element, el('p', '这是已完成实验的真实读取记录回放，播放不会重新读取磁盘。', 'cache-replay-note'), details); playback.draw();
-      if (model.autoplay) { model.autoplay = false; playback.play(); }
-    }
-    mountTrial();
-    return { element: root, dispose() { playback?.dispose(); } };
-  }
-
   function liveScheduling() {
     const root = section('运行进度'); root.className += ' schedule-live';
     const unavailable = el('p', '尚未开始。开始一次对比后，这里会显示任务和工作进程的实际处理情况。', 'schedule-caption');
@@ -468,5 +356,5 @@ window.TileFlowProcessVisuals = (() => {
   }
   function pauseAll() { for (const entry of players) entry.pause(); }
   document.addEventListener('visibilitychange', () => { if (document.hidden) pauseAll(); });
-  return { cache, scheduling, liveScheduling, pauseAll, policies, policyGuide, decisionText };
+  return { player, scheduling, liveScheduling, pauseAll, policies, policyGuide, decisionText };
 })();

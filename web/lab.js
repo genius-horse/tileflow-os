@@ -3,17 +3,11 @@
 window.TileFlowLab = (() => {
   const tabs = { disk: '磁盘与 inode', cache: 'LRU 缓存', scheduling: '调度对比', recovery: '恢复实验' };
   let state, body, selected = 'disk', path = '/jobs', offset = 0, revision = 0, initialized = false;
-  let cacheResult = null, cacheBusy = false, cacheError = '', cacheGeneration = 0;
-  let cacheModel = { capacity: 16, index: 0, speed: 1 };
-  const cacheScenarios = {
-    thrash: { label: '16 格 vs 17 格（推荐）', capacities: [16, 17], text: '常用数据反复读，再穿插其他数据，比较两种容量的效果。' },
-    locality: { label: '反复访问常用数据', capacities: [4, 8, 16], text: '有些数据经常用，有些只读一次。看看哪些能留在缓存里。' },
-    scan: { label: '连续读取 32 个数据块', capacities: [16, 32], text: '按顺序读完再从头读，比较装不下和全部装得下的区别。' },
-    classic: { label: '入门：4 个数据块', capacities: [2, 4], text: '用 12 次访问，逐步理解找到、读入和替换。' },
-  };
-  let cacheConfiguration = { scenario: 'thrash', capacities: [...cacheScenarios.thrash.capacities], custom: '' };
-  const visualDisposers = [];
-  function clearVisuals() { for (const dispose of visualDisposers.splice(0)) dispose(); }
+  let cachePanel, cacheSettings = {};
+  function clearVisuals() {
+    cachePanel?.dispose();
+    cachePanel = null;
+  }
   const root = () => document.getElementById('experiment-lab');
   const content = () => document.getElementById('lab-content');
   function el(tag, text, cls) {
@@ -116,133 +110,6 @@ window.TileFlowLab = (() => {
     }
     return [section(`镜像布局 · 每块 ${view.block_size / 1024} KiB`, bands), browser, occupancy(view)];
   }
-  function cacheSummary(disk) {
-    return `服务中的缓存容量 ${disk.cache_capacity} 块，命中 ${disk.cache_hits} 次，未命中 ${disk.cache_misses} 次。`;
-  }
-  function cacheView(result) {
-    const run = button(cacheBusy ? '正在读取数据…' : result ? '重新运行' : '开始实验', runCache);
-    run.classList.add('cache-start');
-    run.disabled = cacheBusy;
-    const block = section('① 选一个实验', note('缓存就像手边的小抽屉：用过的数据先留着，放满后换掉最久没用的。'));
-    block.classList.add('cache-setup');
-    block.setAttribute('aria-busy', String(cacheBusy));
-    const sceneLabel = el('label', '实验 ', 'pv-select'); const scene = el('select'); scene.setAttribute('aria-label', 'LRU 实验场景');
-    for (const [id, value] of Object.entries(cacheScenarios)) { const option = el('option', value.label); option.value = id; scene.append(option); }
-    scene.value = cacheConfiguration.scenario; scene.disabled = cacheBusy; sceneLabel.append(scene);
-    const sceneNote = note(cacheScenarios[cacheConfiguration.scenario].text);
-    const choices = el('fieldset', undefined, 'cache-capacities'); choices.append(el('legend', '比较哪些容量（最多 8 种）'));
-    const checks = [];
-    const selected = note('');
-    const advanced = el('details', undefined, 'cache-advanced'); advanced.append(el('summary', '调整比较容量'));
-    const customDetails = el('details', undefined, 'pv-policy-guide'); customDetails.append(el('summary', '填写其他容量'));
-    const custom = el('input'); custom.type = 'text'; custom.value = cacheConfiguration.custom; custom.disabled = cacheBusy;
-    custom.placeholder = '例如 0,3,8,16,32'; custom.setAttribute('aria-label', '自定义缓存容量');
-    customDetails.append(note('填写 0–32 的整数，以逗号分隔，最多 8 种；非空时替代勾选项。也可直接使用推荐容量。'), custom);
-    const pending = note(''); pending.classList.add('cache-settings-status'); pending.setAttribute('role', 'status');
-    const updateChoices = () => {
-      selected.textContent = cacheConfiguration.custom.trim() ? '将使用填写的容量。'
-        : `比较 ${cacheConfiguration.capacities.join('、') || '尚未选择容量'} 格缓存。`;
-      const values = cacheConfiguration.custom.trim()
-        ? cacheConfiguration.custom.split(/[,，\s]+/).filter(Boolean).map(Number) : cacheConfiguration.capacities;
-      const measured = result?.trials.map(trial => trial.capacity) || [];
-      const changed = result && (result.scenario !== cacheConfiguration.scenario ||
-        JSON.stringify([...values].sort((a, b) => a - b)) !== JSON.stringify([...measured].sort((a, b) => a - b)));
-      pending.hidden = !changed;
-      pending.textContent = changed ? '容量设置已更改。下方仍是上次结果，点击“更新实验结果”重新比较。' : '';
-      if (!cacheBusy) run.textContent = changed ? '更新实验结果' : result ? '重新运行' : '开始实验';
-    };
-    const useCapacities = values => {
-      cacheConfiguration.capacities = [...values]; cacheConfiguration.custom = ''; custom.value = '';
-      checks.forEach(input => { input.checked = values.includes(Number(input.value)); }); updateChoices();
-    };
-    for (const capacity of [0, 1, 2, 4, 8, 12, 16, 17, 24, 32]) {
-      const label = el('label'); const input = el('input'); input.type = 'checkbox'; input.value = String(capacity);
-      input.checked = cacheConfiguration.capacities.includes(capacity); input.disabled = cacheBusy;
-      input.addEventListener('change', () => {
-        const values = checks.filter(item => item.checked).map(item => Number(item.value));
-        if (values.length > 8) { input.checked = false; selected.textContent = '最多同时比较 8 种容量。'; return; }
-        cacheConfiguration.capacities = values; cacheConfiguration.custom = ''; custom.value = ''; updateChoices();
-      });
-      label.append(input, el('span', String(capacity))); choices.append(label); checks.push(input);
-    }
-    scene.addEventListener('change', () => {
-      cacheConfiguration = { scenario: scene.value, capacities: [...cacheScenarios[scene.value].capacities], custom: '' };
-      cacheResult = null; cacheError = '';
-      cacheModel = { capacity: cacheConfiguration.capacities[0], index: 0, speed: 1 };
-      void render();
-    });
-    custom.addEventListener('input', () => { cacheConfiguration.custom = custom.value; updateChoices(); });
-    const recommended = button('恢复推荐容量', () => useCapacities(cacheScenarios[cacheConfiguration.scenario].capacities)); recommended.disabled = cacheBusy;
-    advanced.append(selected, choices, controls(recommended), customDetails, note('一格放一个 4 KiB 数据块。0 格表示不使用缓存。'));
-    const startRow = controls(sceneLabel, run); startRow.classList.add('cache-start-row');
-    block.append(startRow, sceneNote, advanced, pending); updateChoices();
-    if (cacheError) block.append(note(cacheError));
-    if (!result) {
-      const empty = section('② 看缓存怎么变', note(cacheBusy ? '服务器正在实际读取数据，完成后即可观看过程。' : '点击“开始实验”，观察数据如何进入缓存、又被替换出去。'));
-      empty.classList.add('cache-empty');
-      return [block, empty];
-    }
-    const visualization = window.TileFlowProcessVisuals?.cache(result, cacheModel);
-    if (visualization) visualDisposers.push(() => visualization.dispose());
-    const rows = result.trials.map(({ capacity, hits, misses, steps }) => {
-      const rate = hits + misses ? hits / (hits + misses) : 0;
-      const bar = el('div', undefined, 'lab-meter');
-      const fill = el('i'); fill.style.width = (100 * rate) + '%';
-      bar.append(fill, el('span', (100 * rate).toFixed(1) + '%'));
-      return [capacity + ' 块', hits, misses, steps ? steps.filter(step => step.evicted !== null && step.evicted !== undefined).length : '—', bar];
-    });
-    const comparison = section('③ 比较最终效果', note(`同样的 ${result.trace.length} 次访问 · 下方是全部读完后的结果`));
-    comparison.classList.add('cache-comparison');
-    const bars = el('div', undefined, 'cache-result-bars');
-    for (const trial of result.trials) {
-      const rate = trial.hits + trial.misses ? 100 * trial.hits / (trial.hits + trial.misses) : 0;
-      const row = el('div', undefined, 'cache-result-row');
-      const meter = el('div', undefined, 'cache-result-track');
-      const fill = el('i'); fill.style.width = rate + '%'; meter.append(fill);
-      row.append(el('strong', `${trial.capacity} 格`), meter, el('b', `${rate.toFixed(1)}%`));
-      row.title = `${trial.capacity} 格：${trial.hits} 次从缓存找到，${trial.misses} 次读取磁盘`;
-      bars.append(row);
-    }
-    comparison.append(note('直接从缓存找到的比例（命中率）'), bars);
-    const ordered = [...result.trials].sort((a, b) => a.capacity - b.capacity);
-    const first = ordered[0], last = ordered[ordered.length - 1];
-    if (first && last) {
-      const saved = first.misses - last.misses;
-      const conclusion = ordered.length === 1 ? `${first.capacity} 格缓存：${first.hits} 次直接找到，${first.misses} 次需要读取磁盘。`
-        : saved > 0 ? `${last.capacity} 格比 ${first.capacity} 格少读了 ${saved} 次磁盘。`
-          : '这几种容量的命中率相同，可以换个实验或增加容量再看看。';
-      comparison.append(el('p', conclusion, 'cache-conclusion'));
-    }
-    const technical = el('details', undefined, 'cache-advanced'); technical.append(el('summary', '查看详细统计与服务状态'));
-    const scroll = el('div', undefined, 'pv-table-scroll'); scroll.append(table(['容量', '命中', '未命中', '总淘汰', '命中率'], rows));
-    const summary = note(cacheSummary(state.disk)); summary.id = 'lab-cache-live';
-    technical.append(note(`${result.title || '本次实验'} · ${result.working_set ?? result.logical_blocks?.length ?? '—'} 个不同数据块`), scroll,
-      el('h4', '网站正在使用的缓存'), summary, note('这里是正式服务的累计统计，与上方独立实验分开计算。'));
-    comparison.append(technical);
-    return [block, ...(visualization ? [visualization.element] : []), comparison];
-  }
-  async function runCache() {
-    if (cacheBusy || state?.user?.role !== 'admin') return;
-    const session = cacheGeneration;
-    cacheBusy = true; cacheError = '';
-    if (selected === 'cache' && root().open) void render();
-    try {
-      const capacities = cacheConfiguration.custom.trim()
-        ? cacheConfiguration.custom.split(/[,，\s]+/).filter(Boolean).map(Number) : [...cacheConfiguration.capacities];
-      if (!capacities.length || capacities.length > 8 || new Set(capacities).size !== capacities.length ||
-          capacities.some(value => !Number.isInteger(value) || value < 0 || value > 32)) throw new Error('请选择 1–8 种不重复的整数容量，每种为 0–32 块。');
-      const result = await request('/api/experiments/cache', 'POST', { scenario: cacheConfiguration.scenario, capacities });
-      if (session !== cacheGeneration) return;
-      cacheResult = result;
-      cacheModel = { capacity: result.default_capacity ?? (!result.scenario || result.scenario === 'classic' ? 2 : 8), index: 0, speed: 1, autoplay: true };
-    } catch (error) { if (session === cacheGeneration) cacheError = error.message; }
-    finally {
-      if (session === cacheGeneration) {
-        cacheBusy = false;
-        if (selected === 'cache' && root().open) void render();
-      }
-    }
-  }
   function schedulingView(data) {
     const names = window.TileFlowProcessVisuals?.policies || {};
     const chosen = (data.policies || data.measured?.policies || Object.keys(data.medians || {})).filter(policy => data.medians?.[policy]);
@@ -311,7 +178,10 @@ window.TileFlowLab = (() => {
     try {
       let panels;
       if (choice === 'disk') panels = diskView(await request('/api/storage/inspect?' + new URLSearchParams({ path, offset })));
-      if (choice === 'cache') panels = cacheView(cacheResult);
+      if (choice === 'cache') {
+        cachePanel = window.TileFlowCacheLab.mount(cacheSettings, request);
+        panels = [cachePanel.element];
+      }
       if (choice === 'scheduling') panels = [
         window.TileFlowControl?.mount('scheduling', schedulingView) || note('现场控制组件未加载，请刷新页面。'),
       ];
@@ -340,16 +210,19 @@ window.TileFlowLab = (() => {
   }
   return {
     update(data) {
+      const removed = state && data.jobs_delta === false && state.jobs.some(old =>
+        !data.jobs.some(job => job.id === old.id));
       state = data;
       if (data.user.role !== 'admin') return;
       if (!initialized) init();
-      const summary = document.getElementById('lab-cache-live');
-      if (selected === 'cache' && root().open && summary) summary.textContent = cacheSummary(data.disk);
+      if (removed) {
+        path = '/jobs'; offset = 0;
+        if (selected === 'disk' && root().open) void render();
+      }
     },
     reset() {
-      clearVisuals(); cacheGeneration++; cacheResult = null; cacheBusy = false; cacheError = '';
-      cacheModel = { capacity: 16, index: 0, speed: 1 };
-      cacheConfiguration = { scenario: 'thrash', capacities: [...cacheScenarios.thrash.capacities], custom: '' };
+      clearVisuals();
+      cacheSettings = {};
       window.TileFlowControl?.releasePanels();
       revision++; state = null; selected = 'disk'; path = '/jobs'; offset = 0;
       initialized = false; root().ontoggle = null; root().open = false; content().replaceChildren();

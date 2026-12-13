@@ -11,7 +11,9 @@ from acceptance import check
 from quick_login_acceptance import Browser
 
 
-SCENARIOS = {"classic": (4, 12), "locality": (24, 96), "scan": (32, 128), "thrash": (17, 116)}
+SCENARIOS = {"classic": (4, 12), "locality": (24, 96), "scan": (32, 128), "thrash": (17, 116),
+             "lesson": (4, 6), "focus": (62, 122), "album": (36, 141), "switching": (32, 144)}
+PAIRS = {"thrash": [16, 17], "focus": [16, 24], "album": [20, 32], "switching": [24, 32]}
 
 
 def verify(data, scenario):
@@ -56,6 +58,12 @@ def verify(data, scenario):
         check(trial["hits"] == hits and trial["misses"] == misses, "Final counters differ from snapshots")
         totals.append({"capacity": capacity, "hits": hits, "misses": misses, "evictions": evictions})
     by_capacity = {row["capacity"]: row for row in totals}
+    if scenario in PAIRS:
+        small, large = PAIRS[scenario]
+        check({small, large} <= set(by_capacity), "Missing classroom comparison pair")
+        check(0 < by_capacity[small]["hits"] < by_capacity[large]["hits"], "Expected hits on both sides and a visible gap")
+        check(all(len(next(t for t in data["trials"] if t["capacity"] == n)["steps"][-1]["after"]) == n
+                  for n in (small, large)), "Recommended cache did not fill")
     if scenario == "scan" and 32 in by_capacity:
         check(by_capacity[32]["hits"] == 96, "32-block cache failed to retain the complete scan working set")
     if scenario == "thrash" and {16, 17} <= set(by_capacity):

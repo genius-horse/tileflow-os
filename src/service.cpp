@@ -64,7 +64,27 @@ struct HttpError : std::runtime_error {
 };
 
 struct Account { std::string username, role; };
-struct Session { Account account; std::int64_t expires; };
+struct Session {
+    Account account;
+    std::int64_t expires;
+    std::string browser_key{}, device_label{};
+    Id device = 0;
+    std::int64_t last_seen = 0;
+};
+
+// Describe only the platform/browser family. Never publish the full User-Agent,
+// browser grouping key, IP address or session credentials in the roster.
+std::string device_label(const httplib::Request& request) {
+    const auto ua = request.get_header_value("User-Agent");
+    auto has = [&](const char* part) { return ua.find(part) != std::string::npos; };
+    const std::string os = has("iPad") ? "iPad" : has("iPhone") ? "iPhone" :
+        has("Android") ? "Android" : has("Windows") ? "Windows" :
+        has("Macintosh") ? "macOS" : has("Linux") ? "Linux" : "设备";
+    const auto browser = has("Edg") ? "Edge" : has("OPR/") ? "Opera" :
+        has("Firefox/") || has("FxiOS/") ? "Firefox" :
+        has("Chrome/") || has("CriOS/") ? "Chrome" : has("Safari/") ? "Safari" : "浏览器";
+    return os + " · " + browser;
+}
 
 std::string cookie_token(const httplib::Request& request, const char* name = "tileflow_session") {
     const auto cookie = request.get_header_value("Cookie");
@@ -140,6 +160,7 @@ struct Job {
     std::int64_t submitted = 0, finished = 0;
     int width = 0, height = 0;
     std::size_t completed = 0;
+    mutable std::optional<std::size_t> allocated_blocks;
     Json recovery = nullptr;
     bool uses_run_marker = false;
     Image image;
@@ -149,6 +170,13 @@ struct Job {
 struct Item { Id job; std::size_t tile; Id order; };
 struct Assignment { Item item; Id attempt; };
 struct Pick { Item item; SchedulingDecision decision; };
+struct WorkerStop {
+    Id job;
+    std::size_t tile;
+    pid_t pid;
+    Id attempt;
+    std::int64_t requested;
+};
 struct Slot {
     pid_t pid = 0;
     int fd = -1;
@@ -180,6 +208,47 @@ std::uint64_t estimated_remaining_work(const Job& job) {
     for (const auto& tile : job.tiles)
         if (tile.status != "done") work += static_cast<std::uint64_t>(tile.rect.w) * tile.rect.h;
     return work * (job.op == "blur" ? 25 : 1);
+}
+
+constexpr std::size_t storage_block = 4096;
+
+std::size_t file_blocks(std::size_t bytes) {
+    const auto data = (bytes + storage_block - 1) / storage_block;
+    return data + (data > 12) + (data > 1036 ? 1 + (data - 1036 + 1023) / 1024 : 0);
+}
+
+// Reserve space for unfinished work, including PNG row filters and encoding
+// overhead, per-file block rounding, directory entries and metadata replacement.
+struct Reservation {
+    std::size_t blocks = 0, inodes = 0;
+    void include(const Job& job) {
+        const auto png = [](int w, int h) {
+            const auto raw = (std::size_t(w) * 3 + 1) * h;
+            return file_blocks(raw + raw / 50 + 512);
+        };
+        blocks += png(job.width, job.height);
+        ++inodes;
+        std::size_t attempts = 0;
+        for (const auto& tile : job.tiles) {
+            attempts += tile.attempts.size();
+            if (tile.status != "done") {
+                blocks += png(tile.rect.w, tile.rect.h);
+                ++inodes;
+            }
+        }
+        blocks += file_blocks(job.tiles.size() * 260) +
+                  2 * file_blocks(4096 + 512 * job.tiles.size() + 384 * attempts);
+    }
+};
+
+std::size_t used_percent(const DiskStats& st) {
+    return 100 * (st.total_blocks - st.free_blocks) / st.total_blocks;
+}
+
+Json read_detail(const CacheRead& read) {
+    return {{"path", read.path}, {"purpose", read.purpose}, {"time", read.time},
+            {"hits", read.hits}, {"misses", read.misses}, {"evictions", read.evictions},
+            {"block", read.last_block}, {"victim", read.last_evicted}};
 }
 
 class Scheduler {
@@ -265,6 +334,46 @@ public:
         return it->second.account;
     }
 
+    // The dashboard's regular state poll doubles as a heartbeat. A valid
+    // eight-hour login alone does not imply that a page is still open.
+    Json presence(const httplib::Request& request, bool leave = false) {
+        const auto token = main_token(request);
+        const auto key = request.get_header_value("X-TileFlow-Browser");
+        if (!tab_mode(request)) throw HttpError(401, "请使用标签页登录");
+        std::lock_guard lock(mutex_);
+        const auto now = timestamp();
+        const auto it = sessions_.find(token);
+        if (it == sessions_.end() || it->second.expires <= now) throw HttpError(401, "请先登录");
+        auto& current = it->second;
+        if (leave) {
+            current.last_seen = 0;
+            return {{"status", "ok"}};
+        }
+        if (key.size() != 32 || key.find_first_not_of("0123456789abcdef") != std::string::npos)
+            throw HttpError(400, "浏览器标识无效");
+        if (current.browser_key != key) {
+            current.device = 0;
+            for (const auto& pair : sessions_) {
+                if (pair.second.browser_key == key && pair.second.expires > now) {
+                    current.device = pair.second.device;
+                    break;
+                }
+            }
+            if (!current.device) current.device = next_device_++;
+            current.browser_key = key;
+            current.device_label = device_label(request);
+        }
+        current.last_seen = now;
+        Json online = Json::array();
+        for (const auto& [id, session] : sessions_) {
+            // Background browser timers can be throttled to once per minute.
+            if (session.expires <= now || session.last_seen <= now - 75000) continue;
+            online.push_back({{"username", session.account.username}, {"role", session.account.role},
+                {"device", session.device}, {"label", session.device_label}, {"current", id == token}});
+        }
+        return online;
+    }
+
     void logout(const httplib::Request& request, bool allow_new_tab = false) {
         const auto token = main_token(request, !allow_new_tab);
         std::lock_guard lock(mutex_);
@@ -288,7 +397,7 @@ public:
         if (std::count_if(jobs_.begin(), jobs_.end(), [](const auto& entry) { return active(entry.second); }) >= 8)
             throw HttpError(429, "已有八个未完成作业，请稍后再提交");
         Job job;
-        job.id = next_job_++;
+        job.id = next_job_;
         job.owner = user.username;
         job.name = name.empty() ? "image" : name.substr(0, 160);
         job.op = std::move(op);
@@ -298,6 +407,18 @@ public:
         job.height = source.height;
         job.image = std::move(source);
         for (const auto rect : split(job.width, job.height, options_.tile_size)) job.tiles.push_back(Tile{rect});
+        const auto space = disk_.stats();
+        if (used_percent(space) >= 95)
+            throw HttpError(507, "数据块使用率已达 95%，请先在任务管理中释放空间");
+        Reservation need;
+        need.include(job);
+        need.blocks += file_blocks(input.size()) + 5; // source, marker, job and parent directories
+        need.inodes += 5; // job, tiles, source, active, manifest
+        for (const auto& [id, pending] : jobs_)
+            if (active(pending)) need.include(pending);
+        if (need.blocks > space.free_blocks || need.inodes > space.free_inodes)
+            throw HttpError(507, "空间不足以保存原图、图块和结果，请清理历史任务或换用较小图片");
+        ++next_job_;
         const auto path = base(job.id);
         try {
             disk_.mkdir(path);
@@ -322,12 +443,40 @@ public:
         return id;
     }
 
-    Json state(const Account& user, Id since, bool delta = false, const std::string& epoch = {}) {
+    Json delete_jobs(const Account& user, const Json& body) {
+        std::lock_guard lock(mutex_);
+        if (body.at("epoch") != state_epoch_) throw HttpError(409, "服务已重启，请刷新后重新选择任务");
+        const auto& ids = body.at("ids");
+        if (!ids.is_array() || ids.empty()) throw HttpError(400, "请先选择任务");
+        std::set<Id> selected;
+        std::vector<std::string> names;
+        for (const auto& value : ids) {
+            if (!value.is_number_unsigned() || !selected.insert(value.get<Id>()).second)
+                throw HttpError(400, "任务编号无效或重复");
+            const auto& job = visible_job(user, value.get<Id>());
+            if (!deletable(job)) throw HttpError(409, "任务尚未结束，不能删除");
+            names.push_back(std::to_string(job.id));
+        }
+        const auto before = disk_.stats();
+        disk_.removeTrees("/jobs", names);
+        for (const auto id : selected) jobs_.erase(id);
+        events_.erase(std::remove_if(events_.begin(), events_.end(), [&](const Json& entry) {
+            return selected.count(entry.at("job").get<Id>()) != 0;
+        }), events_.end());
+        // A pre-delete cursor must rebuild its job map even for ordinary users.
+        last_delete_ = next_event_;
+        event("jobs_deleted", 0, 0, 0, 0, "已删除 " + std::to_string(names.size()) + " 个历史任务");
+        const auto after = disk_.stats();
+        return {{"deleted", selected.size()}, {"freed_blocks", after.free_blocks - before.free_blocks},
+                {"freed_inodes", after.free_inodes - before.free_inodes}};
+    }
+
+    Json state(const Account& user, Id since, bool delta = false, const std::string& epoch = {}, bool monitor = false) {
         std::lock_guard lock(mutex_);
         Json jobs = Json::array(), workers = Json::array(), log = Json::array();
         const bool admin = user.role == "admin";
         const Id last = next_event_ - 1;
-        const bool incremental = delta && epoch == state_epoch_ && since <= last &&
+        const bool incremental = delta && epoch == state_epoch_ && since >= last_delete_ && since <= last &&
             (events_.empty() || since >= events_.front().at("seq").get<Id>() - 1);
         // A full opt-in response must also let the browser rebuild its event
         // history after a restart, a sequence gap, or a future sequence number.
@@ -347,12 +496,17 @@ public:
             if ((admin || it->second.owner == user.username) &&
                 (!incremental || active(it->second) || changed.count(it->first))) {
                 auto row = describe(it->second);
+                const auto& job = it->second;
+                if (!job.allocated_blocks) job.allocated_blocks = disk_.treeBlocks(base(job.id));
+                row["allocated_blocks"] = *job.allocated_blocks;
+                row["deletable"] = deletable(job);
                 row["estimated_total_work"] = estimated_total_work(it->second);
                 row["estimated_remaining_work"] = estimated_remaining_work(it->second);
                 row["feedback_level"] = selector_.level(it->first);
                 jobs.push_back(std::move(row));
             }
         Json queues = {{"high", Json::array()}, {"normal", Json::array()}};
+        const auto st = disk_.stats();
         Json storage = nullptr;
         if (admin) {
             for (std::size_t index = 0; index < slots_.size(); ++index) {
@@ -363,7 +517,6 @@ public:
             }
             for (const auto& item : high_) queues["high"].push_back({{"job", item.job}, {"tile", item.tile}});
             for (const auto& item : normal_) queues["normal"].push_back({{"job", item.job}, {"tile", item.tile}});
-            const auto st = disk_.stats();
             storage = {{"total_blocks", st.total_blocks}, {"free_blocks", st.free_blocks},
                        {"total_inodes", st.total_inodes}, {"free_inodes", st.free_inodes},
                        {"cache_capacity", st.cache_capacity}, {"cache_hits", st.cache_hits},
@@ -373,6 +526,22 @@ public:
                 {"workers", std::move(workers)}, {"queues", std::move(queues)}, {"disk", std::move(storage)},
                 {"events", std::move(log)}, {"last_seq", last}, {"server_time", timestamp()},
                 {"policy", options_.policy}, {"demo_delay_ms", options_.delay_ms}};
+        result["schedule_notices"] = schedule_notices(user, result.at("server_time").get<std::int64_t>());
+        if (admin && monitor) {
+            const auto snapshot = disk_.cacheSnapshot(true);
+            Json reads = Json::array();
+            for (const auto& read : snapshot.recent) reads.push_back(read_detail(read));
+            const auto& ids = snapshot.blocks_mru_to_lru;
+            const auto shown = std::min<std::size_t>(ids.size(), 64);
+            result["cache_live"] = {{"capacity", snapshot.capacity}, {"occupied", ids.size()},
+                {"blocks", std::vector<std::uint32_t>(ids.begin(), ids.begin() + shown)},
+                {"hits", snapshot.hits}, {"misses", snapshot.misses}, {"evictions", snapshot.evictions},
+                {"reads", std::move(reads)}};
+        }
+        const auto percent = used_percent(st);
+        result["capacity"] = {{"percent", percent}, {"free_blocks", st.free_blocks},
+                              {"data_blocks", st.total_blocks}, {"block_size", storage_block},
+                              {"level", percent >= 95 ? "critical" : percent >= 80 ? "warning" : "normal"}};
         if (delta) {
             result["state_epoch"] = state_epoch_;
             result["jobs_delta"] = incremental;
@@ -423,13 +592,24 @@ public:
                 {"server_time", timestamp()}};
     }
 
-    Bytes file(const Account& user, Id id, const std::string& kind, std::size_t index = 0) {
+    Json reread(const Account& user, Id id, std::size_t index) {
+        if (user.role != "admin") throw HttpError(403, "需要管理员权限");
         std::lock_guard lock(mutex_);
         const auto& job = visible_job(user, id);
-        if (kind == "source") return disk_.read(base(id) + "/source");
-        if (kind == "result" && job.status == "done") return disk_.read(base(id) + "/final.png");
+        if (index >= job.tiles.size() || job.tiles[index].status != "done")
+            throw HttpError(409, "请选择已完成的图块");
+        CacheRead receipt{};
+        disk_.read(tile_path(id, index), "reread", &receipt);
+        return read_detail(receipt);
+    }
+
+    Bytes file(const Account& user, Id id, const std::string& kind, std::size_t index = 0, bool preview = false) {
+        std::lock_guard lock(mutex_);
+        const auto& job = visible_job(user, id);
+        if (kind == "source") return disk_.read(base(id) + "/source", preview ? "preview" : "source");
+        if (kind == "result" && job.status == "done") return disk_.read(base(id) + "/final.png", preview ? "preview" : "download");
         if (kind == "tile" && index < job.tiles.size() && job.tiles[index].status == "done")
-            return disk_.read(tile_path(id, index));
+            return disk_.read(tile_path(id, index), preview ? "preview" : "tile");
         throw HttpError(404, "图像尚不可用");
     }
 
@@ -442,9 +622,9 @@ public:
             operation = job.op;
         }
         // Completed files are immutable and Disk serializes each read internally.
-        const auto input = decode(disk_.read(base(id) + "/source"));
+        const auto input = decode(disk_.read(base(id) + "/source", "verify"));
         const auto reference = transform(input, 0, 0, input.width, input.height, operation);
-        const auto actual = decode(disk_.read(base(id) + "/final.png"));
+        const auto actual = decode(disk_.read(base(id) + "/final.png", "verify"));
         const bool same_size = reference.width == actual.width && reference.height == actual.height;
         Json result = {{"job", id}, {"op", operation}, {"width", reference.width}, {"height", reference.height},
                        {"result_width", actual.width}, {"result_height", actual.height},
@@ -481,8 +661,8 @@ public:
         // the scheduler lock and bound concurrent full-resolution analyses.
         std::unique_lock experiment(seams_mutex_, std::try_to_lock);
         if (!experiment.owns_lock()) throw HttpError(409, "另一项接缝实验正在运行");
-        const auto input = decode(disk_.read(base(id) + "/source"));
-        const auto actual = decode(disk_.read(base(id) + "/final.png"));
+        const auto input = decode(disk_.read(base(id) + "/source", "seams"));
+        const auto actual = decode(disk_.read(base(id) + "/final.png", "seams"));
         if (actual.width != input.width || actual.height != input.height)
             throw HttpError(409, "保存的结果与原图尺寸不同");
         auto result = compare_blur_seams(input, actual, tiles);
@@ -526,12 +706,64 @@ public:
             if (pid <= 0 || slot.pid != pid || !slot.work || !slot.fault.empty()) continue;
             if (kill(pid, SIGKILL) < 0) break;
             slot.fault = "管理员已终止进程 (SIGKILL)";
+            const auto& work = *slot.work;
+            // Keep the actual assignment at the instant of the accepted stop.
+            // It can differ from the assignment displayed in the dialog.
+            stops_.push_front({work.item.job, work.item.tile, pid, work.attempt, timestamp()});
+            if (stops_.size() > 32) stops_.pop_back();
             return;
         }
         throw HttpError(409, "该进程已退出或当前没有执行中的图块");
     }
 
 private:
+    // A snapshot, independent of the per-user event cursor. A tab joining late
+    // can explain a stall without receiving another account's jobs or events.
+    Json schedule_notices(const Account& user, std::int64_t now) const {
+        constexpr std::int64_t retention = 12000;
+        Json high = Json::array(), stops = Json::array();
+        const auto visible = [&](const Job& job) {
+            return user.role == "admin" || job.owner == user.username;
+        };
+        for (auto it = jobs_.rbegin(); it != jobs_.rend(); ++it) {
+            const auto& job = it->second;
+            if (job.priority != "high" || (!active(job) && now - job.finished >= retention)) continue;
+            // A job may retain "running" while the scheduler works on another job.
+            const bool working = std::any_of(slots_.begin(), slots_.end(), [&](const Slot& slot) {
+                return slot.work && slot.work->item.job == job.id;
+            });
+            Json entry{{"status", active(job) ? (working ? "running" : "queued") : job.status},
+                       {"admin", job.owner == "admin"}, {"time", job.submitted}};
+            if (visible(job)) entry["job"] = job.id;
+            high.push_back(std::move(entry));
+        }
+        for (const auto& stop : stops_) {
+            const auto found = jobs_.find(stop.job);
+            if (found == jobs_.end()) continue;
+            const auto& job = found->second;
+            const auto& tile = job.tiles.at(stop.tile);
+            const auto& last = tile.attempts.back();
+            const bool retried = last.at("attempt").get<Id>() != stop.attempt;
+            std::string status = tile.status;
+            // The original result may have reached the server before process exit.
+            if (status == "done") status = retried ? "recovered" : "committed";
+            else if (job.status == "failed") status = "failed";
+            else if (status == "running" && !retried) status = "stopping";
+            if (status == "recovered" || status == "committed" || status == "failed") {
+                const auto end = last.at("end").is_number() ? last.at("end").get<std::int64_t>() : job.finished;
+                if (now - end >= retention) continue;
+            }
+            Json entry{{"status", status}, {"time", stop.requested}};
+            if (visible(job)) {
+                entry["job"] = stop.job;
+                entry["tile"] = stop.tile;
+                entry["pid"] = stop.pid;
+            }
+            stops.push_back(std::move(entry));
+        }
+        return {{"high", std::move(high)}, {"stops", std::move(stops)}};
+    }
+
     std::pair<Account, std::string> create_session(Account account, std::int64_t expires_at) {
         std::lock_guard lock(mutex_);
         return create_session_locked(std::move(account), expires_at);
@@ -561,7 +793,15 @@ private:
 
     static bool active(const Job& job) { return job.status == "queued" || job.status == "running"; }
 
+    bool deletable(const Job& job) const {
+        return (job.status == "done" || job.status == "failed") &&
+            std::none_of(slots_.begin(), slots_.end(), [&](const Slot& slot) {
+                return slot.work && slot.work->item.job == job.id;
+            });
+    }
+
     void persist(const Job& job) {
+        job.allocated_blocks.reset();
         auto snapshot = describe(job);
         snapshot["uses_run_marker"] = job.uses_run_marker;
         disk_.put(base(job.id) + "/meta.json", bytes(serialize(snapshot)));
@@ -601,7 +841,7 @@ private:
                 }
                 continue;
             }
-            const auto raw = disk_.read(base(id) + "/meta.json");
+            const auto raw = disk_.read(base(id) + "/meta.json", "recover");
             const auto snapshot = Json::parse(raw);
             Job job;
             job.id = id;
@@ -670,7 +910,7 @@ private:
                 job.status = "queued";
                 if (job.completed == job.tiles.size()) finalize(job);
                 else {
-                    try { job.image = decode(disk_.read(base(id) + "/source")); }
+                    try { job.image = decode(disk_.read(base(id) + "/source", "recover")); }
                     catch (const std::exception& e) { mark_failed(job, std::string("读取原图失败: ") + e.what()); }
                 }
             } else if (snapshot.at("status") != job.status || interrupted) {
@@ -789,7 +1029,7 @@ private:
         try {
             Image full{job.width, job.height, Bytes(static_cast<std::size_t>(job.width) * job.height * 3)};
             for (std::size_t i = 0; i < job.tiles.size(); ++i)
-                paste(full, job.tiles[i].rect, decode(disk_.read(tile_path(job.id, i))));
+                paste(full, job.tiles[i].rect, decode(disk_.read(tile_path(job.id, i), "assemble")));
             disk_.put(base(job.id) + "/final.png", encode(full));
             release_marker(job);
             job.status = "done";
@@ -922,7 +1162,10 @@ private:
     std::map<Id, Job> jobs_;
     std::deque<Item> high_, normal_;
     std::deque<Json> events_;
+    std::deque<WorkerStop> stops_;
     std::map<std::string, Session> sessions_;
+    Id last_delete_ = 0;
+    Id next_device_ = 1;
     Id next_job_ = 1, next_event_ = 1, next_attempt_ = 1, next_order_ = 1;
 };
 
@@ -969,6 +1212,10 @@ auto endpoint(Fn handle) {
 void image_response(httplib::Response& response, const Bytes& data, const char* type) {
     response.set_header("Cache-Control", "private, no-store");
     response.set_content(reinterpret_cast<const char*>(data.data()), data.size(), type);
+}
+
+bool wants_preview(const httplib::Request& request) {
+    return request.has_param("preview") && request.get_param_value("preview") == "1";
 }
 
 }
@@ -1082,6 +1329,9 @@ int serve(const Config& options) {
         reply(response, {{"user", {{"username", account.username}, {"role", account.role}}},
                          {"session", {{"token", token}, {"expires_at", scheduler.session_expiry(token)}}}});
     }));
+    http.Post("/api/session/leave", endpoint([&](const auto& request, auto& response) {
+        reply(response, scheduler.presence(request, true));
+    }));
     http.Post("/api/logout", endpoint([&](const auto& request, auto& response) {
         scheduler.logout(request);
         if (!tab_mode(request))
@@ -1124,7 +1374,16 @@ int serve(const Config& options) {
         const Id since = request.has_param("since") ? std::stoull(request.get_param_value("since")) : 0;
         const bool delta = request.has_param("delta") && request.get_param_value("delta") == "1";
         const auto epoch = request.has_param("epoch") ? request.get_param_value("epoch") : std::string{};
-        reply(response, scheduler.state(user, since, delta, epoch));
+        auto result = scheduler.state(user, since, delta, epoch, request.get_param_value("cache") == "1");
+        if (demo_login && request.has_header("X-TileFlow-Browser"))
+            result["online"] = scheduler.presence(request);
+        reply(response, result);
+    }));
+    http.Post("/api/jobs/delete", endpoint([&](const auto& request, auto& response) {
+        const auto user = scheduler.identify(request);
+        if (request.get_header_value("Content-Type").find("application/json") != 0)
+            throw HttpError(415, "请使用 JSON 提交删除请求");
+        reply(response, scheduler.delete_jobs(user, Json::parse(request.body)));
     }));
     http.Post("/api/jobs", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
@@ -1146,6 +1405,14 @@ int serve(const Config& options) {
         const auto user = scheduler.identify(request);
         const Id id = std::stoull(request.matches[1].str());
         const std::string kind = request.matches[2];
+        // Limit simultaneous full-frame decodes on the small classroom server.
+        // Image conversion happens outside the scheduler's lock.
+        if (wants_preview(request)) {
+            static std::mutex preview_mutex;
+            std::lock_guard lock(preview_mutex);
+            const auto data = scheduler.file(user, id, kind, 0, true);
+            return image_response(response, preview_jpeg(data), "image/jpeg");
+        }
         const auto data = scheduler.file(user, id, kind);
         if (kind == "result") response.set_header("Content-Disposition",
             "attachment; filename=\"tileflow-" + std::to_string(id) + ".png\"");
@@ -1155,7 +1422,9 @@ int serve(const Config& options) {
         const auto user = scheduler.identify(request);
         const Id id = std::stoull(request.matches[1].str());
         const auto index = std::stoull(request.matches[2].str());
-        image_response(response, scheduler.file(user, id, "tile", index), "image/png");
+        const auto data = scheduler.file(user, id, "tile", index, wants_preview(request));
+        if (wants_preview(request)) return image_response(response, preview_jpeg(data), "image/jpeg");
+        image_response(response, data, "image/png");
     }));
     http.Get("/api/storage/inspect", endpoint([&](const auto& request, auto& response) {
         const auto account = scheduler.identify(request);
@@ -1164,6 +1433,11 @@ int serve(const Config& options) {
         if (page.empty() || page.size() > 9 || page.find_first_not_of("0123456789") != std::string::npos)
             throw HttpError(400, "目录偏移无效");
         reply(response, scheduler.inspect(account, path, std::stoul(page)));
+    }));
+    http.Post(R"(/api/storage/reread/(\d+)/(\d+))", endpoint([&](const auto& request, auto& response) {
+        const auto user = scheduler.identify(request);
+        reply(response, scheduler.reread(user, std::stoull(request.matches[1].str()),
+                                        std::stoull(request.matches[2].str())));
     }));
     http.Post("/api/experiments/cache", endpoint([&](const auto& request, auto& response) {
         if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");
@@ -1183,7 +1457,8 @@ int serve(const Config& options) {
             if (!body["scenario"].is_string()) throw HttpError(400, "缓存场景无效");
             scenario = body["scenario"].get<std::string>();
         }
-        if (scenario != "classic" && scenario != "locality" && scenario != "scan" && scenario != "thrash")
+        if (scenario != "classic" && scenario != "locality" && scenario != "scan" && scenario != "thrash" &&
+            scenario != "lesson" && scenario != "album" && scenario != "switching" && scenario != "focus")
             throw HttpError(400, "缓存场景无效");
         std::vector<unsigned> capacities;
         if (body.contains("capacities")) {

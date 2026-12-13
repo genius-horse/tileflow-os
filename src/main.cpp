@@ -48,6 +48,11 @@ int main(int argc, char** argv) {
             std::cout << "Image copied to " << argv[3] << '\n';
             return 0;
         }
+        if (action == "--grow" && argc == 5) {
+            Disk::copyImage(argv[2], argv[3], std::size_t(number(argv[4], 4, 4096)) * 1024 * 1024);
+            std::cout << "Expanded and verified offline image: " << argv[3] << '\n';
+            return 0;
+        }
         if (action == "--cache-bench" && (argc == 2 || argc == 3)) {
             std::cout << (argc == 2 ? cache_benchmark_json() : cache_benchmark_json(argv[2])) << '\n';
             return 0;
@@ -80,12 +85,13 @@ int main(int argc, char** argv) {
             return different != 0;
         }
         if (action == "--help") {
-            std::cout << "tileflow [--port 8080] [--image disk.img] [--disk-mib 256]\n"
+            std::cout << "tileflow [--port 8080] [--image disk.img] [--disk-mib 1024]\n"
                       << "         [--workers 4] [--tile-size 256] [--demo-delay-ms 0]\n"
                       << "         [--policy priority|fifo|sjf|srtf|rr|mlfq] [--web DIR] [--cache-blocks 64]\n"
+                      << "tileflow --grow OFFLINE.img NEW.img SIZE_MIB\n"
                       << "tileflow --backup OFFLINE.img NEW-BACKUP.img\n"
                       << "tileflow --restore BACKUP.img NEW-RESTORED.img\n"
-                      << "tileflow --cache-bench [classic|locality|scan|thrash]\n"
+                      << "tileflow --cache-bench [classic|locality|scan|thrash|lesson|album|focus|switching]\n"
                       << "tileflow --serial grayscale|invert|blur INPUT OUTPUT.png\n"
                       << "tileflow --compare FIRST.png SECOND.png\n";
             return 0;

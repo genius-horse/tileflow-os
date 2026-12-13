@@ -5,17 +5,18 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10111c">
   <title>TileFlow OS · 图像调度台</title>
-  <link rel="stylesheet" href="/styles.css?v=4">
-  <link rel="stylesheet" href="/lab.css?v=6">
+  <link rel="stylesheet" href="/styles.css?v=9">
+  <link rel="stylesheet" href="/lab.css?v=8">
   <link rel="stylesheet" href="/control.css?v=3">
-  <link rel="stylesheet" href="/process-visuals.css?v=5">
+  <link rel="stylesheet" href="/process-visuals.css?v=6">
   <script src="/session.js?v=1" defer></script>
   <script src="/trace.js?v=4" defer></script>
-  <script src="/process-visuals.js?v=5" defer></script>
+  <script src="/process-visuals.js?v=6" defer></script>
   <script src="/control.js?v=7" defer></script>
-  <script src="/lab.js?v=10" defer></script>
+  <script src="/cache-lab.js?v=2" defer></script>
+  <script src="/lab.js?v=13" defer></script>
   <script src="/seams.js?v=2" defer></script>
-  <script src="/app.js?v=9" defer></script>
+  <script src="/app.js?v=17" defer></script>
 </head>
 <body>
   <main id="login" class="login-screen">
@@ -59,7 +60,16 @@
       <div class="topbar-inner">
         <a class="brand" href="#overview" aria-label="TileFlow OS 工作台"><span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span>TileFlow <small>OS</small></span></a>
         <div class="topbar-actions">
-          <div id="connection" class="connection" data-connection="pending"><span class="connection-dot" aria-hidden="true"></span><span id="connection-label">正在连接</span></div>
+          <div class="presence">
+            <button type="button" id="connection" class="connection" data-connection="pending" aria-expanded="false" aria-controls="presence-panel" disabled>
+              <span class="connection-dot" aria-hidden="true"></span><span id="connection-label">正在连接</span>
+            </button>
+            <section id="presence-panel" aria-labelledby="presence-title" hidden>
+              <div class="presence-heading"><h2 id="presence-title">在线设备</h2><span id="presence-total"></span></div>
+              <div id="presence-list"></div>
+              <p>按浏览器分组，同一浏览器的多个标签页归在一起。</p>
+            </section>
+          </div>
           <div class="account">
             <div class="account-avatar" id="account-avatar" aria-hidden="true"></div>
             <div class="account-text"><strong id="account-name"></strong><span id="account-role"></span></div>
@@ -78,22 +88,25 @@
         </div>
       </div>
 
+      <div id="schedule-notices" role="status" aria-live="polite" aria-label="调度提示" hidden></div>
+      <p id="space-alert" role="status" hidden></p>
       <section class="job-strip" aria-labelledby="job-list-heading">
         <h2 id="job-list-heading">任务</h2>
         <div class="job-list" id="job-list" aria-labelledby="job-list-heading"></div>
+        <button type="button" class="text-button" id="manage-jobs" aria-haspopup="dialog">任务管理</button>
+        <button type="button" id="follow-job" class="button secondary" hidden>回到实时</button>
       </section>
 
       <div class="dashboard">
         <section id="empty-view" class="panel empty-view" aria-labelledby="empty-preview-heading">
           <div class="panel-heading">
             <h2 id="empty-preview-heading">图像预览</h2>
-            <span class="section-caption">样例原图</span>
+            <span class="section-caption">湖山样例 · 原图</span>
           </div>
-          <div class="sample-stage">
-            <span class="sample-corner sample-corner-top" aria-hidden="true"></span>
-            <span class="sample-corner sample-corner-bottom" aria-hidden="true"></span>
-            <p>等待任务</p>
+          <div class="image-stage sample-stage">
+            <img src="/demo-workbench.jpg" alt="湖山样例彩色原图" width="1025" height="769">
           </div>
+          <p class="sample-hint">点击「运行样例」开始处理，或从上方任务列表查看历史结果。</p>
         </section>
 
         <section id="job-view" class="panel preview-panel" aria-labelledby="preview-heading" hidden>
@@ -262,6 +275,44 @@
       <p id="password-error" class="form-error" role="alert" hidden></p>
       <div class="dialog-actions"><button type="button" class="button secondary" data-close-dialog>取消</button><button type="submit" class="button primary">验证并进入 <span aria-hidden="true">→</span></button></div>
     </form>
+  </dialog>
+
+  <dialog id="jobs-dialog" aria-labelledby="manager-title">
+    <div class="dialog-body">
+      <div class="dialog-heading">
+        <div><h2 id="manager-title">任务管理</h2><p id="manager-scope"></p></div>
+        <button type="button" class="icon-button" data-close-dialog aria-label="关闭">×</button>
+      </div>
+      <section class="space-summary" id="space-summary">
+        <div><strong id="space-used"></strong><span id="space-free"></span></div>
+        <progress id="space-progress" aria-label="数据块使用率"></progress>
+        <p id="space-rule">使用率达到 80% 时提醒，达到 95% 时暂停提交新任务。</p>
+      </section>
+      <div class="manage-toolbar">
+        <label><input type="checkbox" id="select-finished"> 全选可删除任务</label>
+        <button type="button" id="clear-finished" class="text-button">清理已完成</button>
+      </div>
+      <div id="manage-list"></div>
+      <div class="manage-footer">
+        <span id="manage-total"></span>
+        <button type="button" id="delete-selected" class="button danger" disabled>删除所选</button>
+      </div>
+      <p id="manage-result" role="status" hidden></p>
+    </div>
+  </dialog>
+
+  <dialog id="delete-dialog" aria-labelledby="delete-title">
+    <div class="dialog-body stack-form">
+      <div class="dialog-heading"><h2 id="delete-title">确认删除任务？</h2></div>
+      <p id="delete-description"></p>
+      <div id="delete-targets"></div>
+      <p class="delete-warning">原图、图块和处理结果将一起删除，无法单独撤销。已有整盘备份不受影响。</p>
+      <p class="form-error" id="delete-error" role="alert" hidden></p>
+      <div class="dialog-actions">
+        <button type="button" class="button secondary" data-close-dialog autofocus>取消</button>
+        <button type="button" class="button danger" id="confirm-delete">确认删除</button>
+      </div>
+    </div>
   </dialog>
 
   <dialog id="upload-dialog" aria-labelledby="upload-title">

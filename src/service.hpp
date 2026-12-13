@@ -10,7 +10,7 @@ struct Config {
     std::filesystem::path executable;
     std::filesystem::path web;
     std::string disk = "disk.img";
-    unsigned disk_mib = 256;
+    unsigned disk_mib = 1024;
     unsigned cache_blocks = 64;
     unsigned port = 8080;
     unsigned workers = 4;

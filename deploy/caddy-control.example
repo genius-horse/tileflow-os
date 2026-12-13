@@ -1,5 +1,7 @@
 # Place these mutually exclusive handles inside the existing HTTPS site block.
 # Keep the site's TLS configuration and its HTTP -> HTTPS redirect.
+encode /api/state gzip
+
 handle /api/control/* {
     request_body {
         max_size 64KiB

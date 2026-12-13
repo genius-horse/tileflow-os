@@ -242,6 +242,22 @@ Bytes encode(const Image& image) {
     return bytes;
 }
 
+Bytes preview_jpeg(const Bytes& encoded) {
+    auto pixels = cv::imdecode(encoded, cv::IMREAD_COLOR);
+    if (pixels.empty()) throw std::runtime_error("preview decode failed");
+    const auto edge = std::max(pixels.cols, pixels.rows);
+    if (edge > 1024) {
+        const auto scale = 1024.0 / edge;
+        cv::resize(pixels, pixels, cv::Size(std::max(1, cvRound(pixels.cols * scale)),
+                                          std::max(1, cvRound(pixels.rows * scale))),
+                   0, 0, cv::INTER_AREA);
+    }
+    Bytes jpeg;
+    if (!cv::imencode(".jpg", pixels, jpeg, {cv::IMWRITE_JPEG_QUALITY, 85}))
+        throw std::runtime_error("preview encode failed");
+    return jpeg;
+}
+
 std::vector<Rect> split(int width, int height, int tile_size) {
     if (image_bytes(width, height) == 0 || tile_size <= 0) {
         throw std::invalid_argument("invalid image dimensions or tile size");

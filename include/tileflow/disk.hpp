@@ -41,12 +41,22 @@ struct DiskStats {
     std::uint64_t cache_misses;
 };
 
+// Measured under the same disk lock as the read. Each file may span many blocks.
+struct CacheRead {
+    std::string path, purpose;
+    std::int64_t time;
+    std::uint64_t hits, misses, evictions;
+    std::uint32_t last_block, last_evicted;
+};
+
 // A detached read-only observation of the real file-payload cache. Observing it
 // does not read payload blocks, count hits/misses, or change replacement order.
 struct DiskCacheSnapshot {
     std::size_t capacity;
     std::uint64_t hits, misses;
     std::vector<std::uint32_t> blocks_mru_to_lru;
+    std::uint64_t evictions;
+    std::vector<CacheRead> recent;
 };
 
 // A fixed-size disk image with one owner and serialized operations. The capacity
@@ -61,15 +71,20 @@ public:
 
     void mkdir(const std::string& absolute_path);
     void put(const std::string& absolute_path, const Bytes& bytes);
-    Bytes read(const std::string& absolute_path) const;
+    Bytes read(const std::string& absolute_path, const char* purpose = nullptr,
+               CacheRead* receipt = nullptr) const;
     bool exists(const std::string& absolute_path) const;
     std::vector<std::string> list(const std::string& absolute_path) const;
     void remove(const std::string& absolute_path);
+    // Remove sibling trees in one metadata transaction, including all indexes.
+    void removeTrees(const std::string& directory, const std::vector<std::string>& names);
+    std::size_t treeBlocks(const std::string& path) const;
     DiskStats stats() const;
-    DiskCacheSnapshot cacheSnapshot() const;
+    DiskCacheSnapshot cacheSnapshot(bool with_history = false) const;
     DiskInspection inspect(const std::string& path, std::size_t offset = 0) const;
     // Offline whole-image backup or restore. Destination must be a new path.
-    static void copyImage(const std::string& source, const std::string& destination);
+    static void copyImage(const std::string& source, const std::string& destination,
+                          std::size_t grow_to = 0);
 
 private:
     struct Impl;

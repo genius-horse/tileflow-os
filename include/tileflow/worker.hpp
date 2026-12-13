@@ -26,6 +26,7 @@ struct Image {
 
 Image decode(const Bytes& bytes);
 Bytes encode(const Image& image);
+Bytes preview_jpeg(const Bytes& encoded);
 std::vector<Rect> split(int width, int height, int tile_size);
 Image crop(const Image& image, Rect rect);
 Image crop_for(const Image& image, Rect rect, const std::string& op);

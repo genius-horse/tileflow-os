@@ -3,10 +3,12 @@
 #include <algorithm>
 #include <array>
 #include <cerrno>
+#include <chrono>
+#include <deque>
 #include <cstdio>
 #include <cstring>
 #include <filesystem>
-#include <initializer_list>
+#include <unordered_set>
 #include <limits>
 #include <list>
 #include <mutex>
@@ -260,7 +262,9 @@ struct Disk::Impl {
     struct stat identity {};
     bool unavailable = false;
     const std::size_t cache_capacity;
-    mutable std::uint64_t hits = 0, misses = 0;
+    mutable std::uint64_t hits = 0, misses = 0, evictions = 0;
+    mutable Id last_read = 0, last_evicted = 0;
+    std::deque<CacheRead> recent;
     using Cache = std::list<std::pair<Id, Block>>;
     mutable Cache lru;
     mutable std::unordered_map<Id, Cache::iterator> cached;
@@ -269,7 +273,10 @@ struct Disk::Impl {
     Bytes bitmap;
     Id block_hint = 0;
     Id inode_hint = 1;
+    mutable std::optional<DiskStats> counts;
     mutable std::mutex mutex;
+    void growInto(const std::string& staging, std::size_t capacity) const;
+    std::vector<Id> descendants(std::vector<Id> ids) const;
 };
 
 Disk::Impl::Impl(const std::string& path, std::size_t capacity, std::size_t cache_blocks, bool existing)
@@ -581,6 +588,7 @@ void Disk::Impl::invalidate(Id id) {
 }
 
 void Disk::Impl::readPayload(Id id, void* output, std::size_t size) const {
+    last_read = id;
     const auto found = cached.find(id);
     if (found != cached.end()) {
         ++hits;
@@ -593,7 +601,9 @@ void Disk::Impl::readPayload(Id id, void* output, std::size_t size) const {
         }
         auto block = readBlock(id);
         if (lru.size() == cache_capacity) {
-            cached.erase(lru.back().first);
+            ++evictions;
+            last_evicted = lru.back().first;
+            cached.erase(last_evicted);
             lru.pop_back();
         }
         lru.emplace_front(id, std::move(block));
@@ -843,7 +853,7 @@ struct Disk::Impl::Transaction {
         }
     }
 
-    void commit(std::initializer_list<std::pair<Id, Inode>> changed_inodes) {
+    void commit(const std::vector<std::pair<Id, Inode>>& changed_inodes) {
         Bytes body;
         for (const auto& [id, storage] : changed_blocks) {
             logWrite(body, disk.dataOffset(id), storage.data(), block_size);
@@ -863,6 +873,7 @@ struct Disk::Impl::Transaction {
             logWrite(body, offsetOf(disk.super.bitmap_start) + start, bitmap.data() + start, i - start);
         }
         disk.commitJournal(body);
+        disk.counts.reset();
         for (const auto& [id, inode] : changed_inodes) {
             disk.inodes[id] = inode;
         }
@@ -881,7 +892,49 @@ Disk::Disk(const std::string& path, std::size_t capacity_bytes, std::size_t cach
 
 Disk::~Disk() = default;
 
-void Disk::copyImage(const std::string& source, const std::string& destination) {
+// Rebuild block maps in an unpublished staging image. Directory entries reference
+// inode numbers, so preserving those numbers also preserves the entire namespace.
+void Disk::Impl::growInto(const std::string& staging, std::size_t capacity) const {
+    if (capacity <= super.capacity_bytes) fail(EINVAL, "new capacity must be larger");
+    {
+        Impl dst(staging, capacity, 0);
+        if (dst.inodes.size() < inodes.size()) fail(EINVAL, "smaller inode table");
+        Transaction tx(dst);
+        for (Id id = 0; id < inodes.size(); ++id) {
+            const auto& src = inodes[id];
+            if (src.kind == InodeKind::free) continue;
+            auto& out = dst.inodes[id];
+            out.kind = src.kind;
+            out.size = checkedSize(src);
+            out.reserved = src.reserved;
+            const auto slots = roundUp(src.size, block_size);
+            for (std::size_t i = 0; i < slots; ++i) {
+                const auto block = readBlock(dataBlock(src, i));
+                dst.writeExact(block.data(), block_size, dst.dataOffset(tx.ensureDataBlock(out, i)));
+            }
+        }
+        for (const auto& [id, block] : tx.changed_blocks)
+            dst.writeExact(block.data(), block_size, dst.dataOffset(id));
+        dst.writeExact(dst.inodes.data(), inodes.size() * sizeof(Inode), dst.inodeOffset(root));
+        dst.writeExact(tx.bitmap.data(), tx.bitmap.size(), offsetOf(dst.super.bitmap_start));
+        syncFile(dst.fd);
+    }
+    // Reopen and walk the actual on-disk maps before publishing anything.
+    Impl check(staging, 0, 0, true);
+    if (check.super.capacity_bytes != capacity) fail(EIO, "migration capacity mismatch");
+    for (Id id = 0; id < inodes.size(); ++id) {
+        const auto& a = inodes[id];
+        const auto& b = check.inodes[id];
+        if (a.kind != b.kind || a.size != b.size) fail(EIO, "migration inode mismatch");
+        for (std::size_t i = 0; i < roundUp(a.size, block_size); ++i) {
+            const Id target = check.dataBlock(b, i);
+            if (!allocated(check.bitmap, target) || readBlock(dataBlock(a, i)) != check.readBlock(target))
+                fail(EIO, "migration block mismatch");
+        }
+    }
+}
+
+void Disk::copyImage(const std::string& source, const std::string& destination, std::size_t grow_to) {
     // Opening an existing image locks it and completes any interrupted commit.
     Impl image(source, 0, 0, true);
     std::filesystem::path target(imageName(destination));
@@ -898,17 +951,21 @@ void Disk::copyImage(const std::string& source, const std::string& destination) 
     File copy(::mkostemp(staging.data(), O_CLOEXEC));
     if (copy.fd < 0) fail(errno, "create temporary image");
     try {
-        if (::ftruncate(copy.fd, image.identity.st_size) < 0) fail(errno, "size new image");
-        Bytes buffer(1024 * 1024);
-        for (std::uint64_t at = 0; at < image.super.capacity_bytes;) {
-            const auto n = static_cast<std::size_t>(
-                std::min<std::uint64_t>(buffer.size(), image.super.capacity_bytes - at));
-            image.readExact(buffer.data(), n, at);
-            if (std::any_of(buffer.begin(), buffer.begin() + n, [](auto b) { return b != 0; }))
-                writeAt(copy.fd, buffer.data(), n, at);
-            at += n;
+        if (grow_to) {
+            image.growInto(staging, grow_to);
+        } else {
+            if (::ftruncate(copy.fd, image.identity.st_size) < 0) fail(errno, "size new image");
+            Bytes buffer(1024 * 1024);
+            for (std::uint64_t at = 0; at < image.super.capacity_bytes;) {
+                const auto n = static_cast<std::size_t>(
+                    std::min<std::uint64_t>(buffer.size(), image.super.capacity_bytes - at));
+                image.readExact(buffer.data(), n, at);
+                if (std::any_of(buffer.begin(), buffer.begin() + n, [](auto b) { return b != 0; }))
+                    writeAt(copy.fd, buffer.data(), n, at);
+                at += n;
+            }
+            syncFile(copy.fd);
         }
-        syncFile(copy.fd);
         if (::renameat2(AT_FDCWD, staging.c_str(), AT_FDCWD, target.c_str(), RENAME_NOREPLACE) < 0)
             fail(errno, "publish image without overwriting destination");
     } catch (...) {
@@ -993,7 +1050,7 @@ void Disk::put(const std::string& path, const Bytes& bytes) {
     }
 }
 
-Bytes Disk::read(const std::string& path) const {
+Bytes Disk::read(const std::string& path, const char* purpose, CacheRead* receipt) const {
     std::lock_guard lock(impl_->mutex);
     impl_->usable();
     const auto id = impl_->lookup(splitPath(path));
@@ -1002,7 +1059,17 @@ Bytes Disk::read(const std::string& path) const {
         fail(EISDIR, "read directory as a file");
     }
     Bytes bytes(impl_->checkedSize(inode));
+    const auto hits = impl_->hits, misses = impl_->misses, evictions = impl_->evictions;
     impl_->readData(inode, bytes.data(), bytes.size());
+    if (purpose && !bytes.empty()) {
+        const auto now = std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        impl_->recent.push_front({path, purpose, now, impl_->hits - hits, impl_->misses - misses,
+            impl_->evictions - evictions, impl_->last_read,
+            impl_->evictions == evictions ? 0 : impl_->last_evicted});
+        if (impl_->recent.size() > 10) impl_->recent.pop_back();
+        if (receipt) *receipt = impl_->recent.front();
+    }
     return bytes;
 }
 
@@ -1059,24 +1126,86 @@ void Disk::remove(const std::string& path) {
     impl_->inode_hint = std::min(impl_->inode_hint, id);
 }
 
+std::vector<Id> Disk::Impl::descendants(std::vector<Id> ids) const {
+    std::unordered_set<Id> seen;
+    for (std::size_t i = 0; i < ids.size(); ++i) {
+        const auto id = ids[i];
+        if (!seen.insert(id).second) fail(EIO, "duplicate inode in directory tree");
+        if (inodes[id].kind == InodeKind::directory)
+            for (const auto& item : readDirectory(inodes[id])) ids.push_back(item.inode);
+    }
+    return ids;
+}
+
+std::size_t Disk::treeBlocks(const std::string& path) const {
+    std::lock_guard lock(impl_->mutex);
+    impl_->usable();
+    std::size_t blocks = 0;
+    for (const auto id : impl_->descendants({impl_->lookup(splitPath(path))})) {
+        const auto data = roundUp(impl_->checkedSize(impl_->inodes[id]), block_size);
+        blocks += data + (data > direct_slots);
+        if (data > direct_slots + index_slots)
+            blocks += 1 + roundUp(data - direct_slots - index_slots, index_slots);
+    }
+    return blocks;
+}
+
+void Disk::removeTrees(const std::string& directory, const std::vector<std::string>& names) {
+    std::lock_guard lock(impl_->mutex);
+    impl_->usable();
+    if (names.empty()) fail(EINVAL, "empty deletion");
+    const auto parent = impl_->lookup(splitPath(directory));
+    auto dir = impl_->inodes[parent];
+    auto entries = impl_->readDirectory(dir);
+    Impl::Transaction tx(*impl_);
+    std::vector<Id> roots;
+    for (const auto& name : names) {
+        const auto entry = findEntry(entries, name);
+        if (entry == entries.end()) fail(ENOENT, "missing directory entry");
+        roots.push_back(entry->inode);
+        const auto pos = static_cast<std::size_t>(entry - entries.cbegin());
+        tx.eraseEntry(dir, entries, pos);
+        entries[pos] = entries.back();
+        entries.pop_back();
+    }
+    std::vector<std::pair<Id, Inode>> changes{{parent, dir}};
+    auto hint = impl_->inode_hint;
+    for (const auto id : impl_->descendants(std::move(roots))) {
+        if (id == parent || id == root) fail(EIO, "invalid directory cycle");
+        tx.releaseFile(impl_->inodes[id]);
+        changes.emplace_back(id, Inode{});
+        hint = std::min(hint, id);
+    }
+    tx.commit(changes);
+    impl_->inode_hint = hint;
+}
+
 DiskStats Disk::stats() const {
     std::lock_guard lock(impl_->mutex);
     impl_->usable();
+    if (impl_->counts) {
+        auto result = *impl_->counts;
+        result.cache_hits = impl_->hits;
+        result.cache_misses = impl_->misses;
+        return result;
+    }
     std::size_t free_blocks = 0;
     for (Id id = impl_->super.data_start; id < impl_->super.block_count; ++id) {
         free_blocks += !allocated(impl_->bitmap, id);
     }
     const auto free_inodes = std::count_if(impl_->inodes.begin(), impl_->inodes.end(),
                                          [](const Inode& inode) { return inode.kind == InodeKind::free; });
-    return {impl_->super.block_count - impl_->super.data_start, free_blocks,
+    impl_->counts = DiskStats{impl_->super.block_count - impl_->super.data_start, free_blocks,
             impl_->inodes.size(), static_cast<std::size_t>(free_inodes),
             impl_->cache_capacity, impl_->hits, impl_->misses};
+    return *impl_->counts;
 }
 
-DiskCacheSnapshot Disk::cacheSnapshot() const {
+DiskCacheSnapshot Disk::cacheSnapshot(bool with_history) const {
     std::lock_guard lock(impl_->mutex);
     impl_->usable();
-    DiskCacheSnapshot result{impl_->cache_capacity, impl_->hits, impl_->misses, {}};
+    DiskCacheSnapshot result{impl_->cache_capacity, impl_->hits, impl_->misses, {}, impl_->evictions, {}};
+    if (with_history) result.recent.assign(impl_->recent.begin(), impl_->recent.end());
     result.blocks_mru_to_lru.reserve(impl_->lru.size());
     for (const auto& entry : impl_->lru) result.blocks_mru_to_lru.push_back(entry.first);
     return result;

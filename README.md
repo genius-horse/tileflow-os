@@ -1,131 +1,175 @@
 # TileFlow OS
 
-TileFlow OS 是一个 Linux 操作系统课程项目。C++ 服务将图像按矩形切分，使用 Unix 域套接字分发给独立工作进程，在固定容量的 inode 镜像中提交结果，并把真实调度事件显示在浏览器里。
+TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器提交图片，C++ 主进程把图片切成图块，分配给 4 个工作进程并行计算。每个图块写入自建的 inode 文件系统后，网页更新对应区域。通过同一张图片可以观察任务调度、进程退出与重试、磁盘分配和故障恢复。
 
-**在线演示：[https://159.75.3.176/](https://159.75.3.176/)**。当前部署在项目成员自行提供的 2 核、2 GB 云服务器上，首页选择 Alice、Bob 或管理员即可进入。服务器由提供者管理，SSH 凭据由提供者私下交给协作者。
+[打开云端演示](https://159.75.3.176/) · [本地启动](#本地启动) · [云服务器登录与发布](docs/CLOUD_SERVER.zh-CN.md) · [网页控制服务部署](deploy/README.zh-CN.md) · [自动验收](#自动验收)
 
-**参与维护请先读：[云服务器登录、开发与发布交接说明](docs/CLOUD_SERVER.zh-CN.md)**，包含 SSH 登录、线上目录、拉取代码、构建测试、保留磁盘数据的更新步骤，以及故障排查。
+> 云端使用项目成员提供的 2 核、2 GB 内存、40 GB 系统盘服务器，课程文件系统使用其中的 1 GiB 镜像。网页启用了免密选角，任何能访问网页的人均可选择管理员，删除任务或恢复整盘。演示请使用公开样图，避免上传私人资料。SSH 权限由服务器提供者单独分配，推送到 GitHub 不会自动发布到服务器。
 
-## 构建与启动
+## 两台电脑怎样一起演示
 
-要求 Linux、C++17、CMake 3.16+、OpenCV 4.2+。在 Ubuntu 可安装 `build-essential cmake libopencv-dev python3`。HTTP 和 JSON 依赖随项目提供，前端在浏览器中直接运行。
+两台电脑分别打开[同一网址](https://159.75.3.176/)。只有一台电脑时，用同一浏览器打开两个普通标签页，分别选择 **Bob** 和 **管理员**。Alice 也可以承担普通用户的操作。
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j 2
-(cd build && ctest --output-on-failure)
-TILEFLOW_DEMO_LOGIN=1 ./build/tileflow --image disk.img --port 8080
-```
+| 步骤 | 普通用户 | 管理员 | 对照观察 |
+| --- | --- | --- | --- |
+| 1. 确认连接 | 点击右上角「在线」 | 在「就绪队列」确认策略为「优先级」，需要切换时点「应用」 | 在线列表标明角色和当前页。同一浏览器的两个标签页通常归为一台设备 |
+| 2. 启动任务 | 点「运行样例」 | 看「图像预览」和「工作进程」 | 普通样例为 1536 × 1152 的灰度任务，共 108 块。两边都能看到进度 |
+| 3. 插入高优 | 留意顶部调度提示和预览角标 | 普通队列还有待派发图块时点「插入高优」 | 高优样例为 768 × 576 的反色任务，共 30 块。管理员预览跟随实际派发，完成后切回仍在执行的普通任务 |
+| 4. 模拟进程退出 | 观察自己的图块重新排队、重试和提交 | 在普通任务仍在执行时，点一个忙碌 PID 旁的「终止」，再点「确认终止」 | 服务器补充工作进程。未提交的图块重新入队，成功提交的图块保留 |
+| 5. 核对结果 | 完成后点「校验结果」，再「下载 PNG」 | 在「全局进程时间线」点失败区间，查看「图块尝试记录」 | 对照旧 PID、接手的 PID 和提交结果。像素差异为 0 表示与整图计算结果一致 |
 
-首次启动会初始化镜像，之后复用原镜像。浏览器访问 `http://127.0.0.1:8080`。远程运行时，在 VS Code Remote SSH 转发 8080，或在客户端执行 `ssh -N -L 8080:127.0.0.1:8080 YOUR_HOST` 后用同一地址访问。
+**优先级在图块边界生效。** 已经开始计算的图块会先完成。空闲进程优先领取高优图块，普通任务可能仍有部分图块在执行。要验证这一点，可查看「高优到达后的首次派发」和同一时间段的 PID。点「导出轨迹」可在 [Perfetto](https://ui.perfetto.dev/) 打开导出的 JSON。
 
-课程演示模式通过 `TILEFLOW_DEMO_LOGIN=1` 启用。登录首页提供 Alice、Bob、管理员三张卡片，任意设备直接点选即可进入，不填写用户名或密码，没有首次验证或一小时快捷授权限制。Alice、Bob 分别查看本人的任务；管理员查看全部任务、工作进程及实验台。右上角「切换账户」返回选择页。不同设备并行演示仍各用自己的浏览器会话。
+![高优任务首次派发和工作进程重试的时间线](docs/evidence/dispatch-trace.png)
 
-演示模式由服务端启动配置决定，浏览器不能更改模式或自定义角色。它不依赖网页控制 helper 完成登录。未启用演示模式时仍保留原密码登录方式，可用 `TILEFLOW_ALICE_PASSWORD`、`TILEFLOW_BOB_PASSWORD`、`TILEFLOW_ADMIN_PASSWORD` 配置；原自动验收脚本默认验证此模式。服务监听本机回环地址，远程演示可通过 SSH 转发或 HTTPS 反向代理访问。
+### 工作台新增功能
 
-默认启动四个 worker，切块大小为 256 像素，镜像容量 256 MiB。用 `./build/tileflow --help` 查看参数。上传支持 PNG/JPEG，单文件最大 24 MiB，解码上限 16,777,216 像素。操作为灰度、反色和 5×5 高斯模糊，输出为 PNG。
+- **同步调度提示**。高优任务和进程终止各占一行。普通任务没有图块在执行时，角标显示「等待派发」。重试成功或高优任务结束后，提示保留 12 秒。其他用户只收到概要，具体任务号、图块号和 PID 仅对管理员和任务本人可见。
+- **自动跟随与历史查看**。空闲时登录或刷新会看到彩色湖山原图。点击上方任务列表可以查看历史结果。新任务开始时自动跟随，完成后保留处理结果。运行中手动查看其他任务时，点「回到实时」恢复跟随。
+- **独立登录与在线设备**。Alice 和 Bob 各自查看、管理本人的任务，管理员可以查看全部任务。刷新保留当前页账户，「切换账户」只退出当前页。复制的标签页会领取独立会话。设备按浏览器本地标识分组，同一电脑的不同浏览器或无痕窗口可能分开显示。异常断线的标签页约 75 秒后移出名单。
+- **自选图片与校验**。点「新建任务」上传 PNG 或 JPEG，选择灰度、反色或 5×5 高斯模糊。单文件上限 24 MiB，最多 16,777,216 像素。「图块」「原图」「对比」可切换预览。模糊任务完成后可展开「图块接缝实验」，点「运行边界对照」查看热图。
 
-管理员可在就绪队列面板选择并应用六种策略；`--policy` 可设置启动策略。切换只影响后续图块派发，正在执行的 OpenCV 图块继续完成。默认仍是课程要求的非抢占优先级调度。
+## 管理员实验台
 
-| 策略 | 此项目的实际派发规则 |
+展开「实验台」，选择下面四个入口。云端已安装独立控制服务。仅启动 C++ 程序也能完成图片处理、切换策略、终止单个工作进程、检查磁盘和对比 LRU 容量。
+
+| 入口 | 怎样操作 | 影响范围 |
+| --- | --- | --- |
+| 磁盘与 inode | 进入 `/jobs`，点击任务目录和文件，查看 inode、文件大小、物理数据块号和位图 | 读取正在使用的课程镜像 |
+| LRU 缓存 | 选择样例，播放或逐步查看左右两组缓存 | 使用临时镜像实测，调整容量不影响主服务 |
+| 调度对比 | 点「开始对比」，或先展开「调整策略和轮数」 | 控制服务启动独立实验，完成后可回放时间线和查看实测中位数 |
+| 恢复实验 | 选择「强杀主服务并恢复」「创建整盘备份」或「恢复此备份」 | 直接操作当前主服务，会影响所有在线用户。操作结束后重新登录 |
+
+### LRU 容量对比
+
+左右两边从空缓存开始，读取同一组数据，共用进度条。每格存一个 4 KiB 数据块，左上角是刚用过的块。绿色表示命中，黄色表示需要读盘。缓存满时，最久未使用的块先被淘汰。
+
+| 样例 | 左右容量 | 读取次数 | 左右命中次数 | 首次命中差异 |
+| --- | --- | ---: | --- | ---: |
+| 差一格就装下 | 16 / 17 格 | 116 | 48 / 99 | 第 30 步 |
+| 放大查看细节 | 16 / 24 格 | 122 | 30 / 60 | 第 29 步 |
+| 来回翻相册 | 20 / 32 格 | 141 | 57 / 93 | 第 56 步 |
+| 两张图来回切换 | 24 / 32 格 | 144 | 48 / 112 | 第 49 步 |
+
+第一次演示建议选「差一格就装下」，点「首次命中差异」。第 30 步两边都读块 0，16 格需要读盘，17 格仍能命中。点「查看最终结果」可看到 17 格少读了 51 次磁盘。左右容量可自选 0–32 格，0 表示关闭缓存。点击样例恢复推荐容量，点「重新实测」重新执行读取。
+
+### 六种调度策略
+
+「就绪队列」中的策略作用于工作台后续派发。「实验台 → 调度对比」的策略只用于独立实验。默认六种策略各跑一轮，也可选择 2–6 种策略、每种 1–3 轮。每轮使用相同的三个作业，共 186 个图块，其中普通大模糊任务 117 块、普通小反色任务 6 块、高优模糊任务 63 块。实验关闭教学延时，可比较高优等待时间和不同作业的完成时间。
+
+| 策略 | 派发规则 |
 | --- | --- |
-| `priority` | 优先取高优图块，同级按入队顺序。 |
-| `fifo` | 所有图块统一按入队顺序。 |
-| `sjf` | 首次选择估算总工作量最小的作业，持续派发该作业直到其等待图块耗尽。 |
-| `srtf` | 每有空闲进程重新选择估算剩余工作量最小的作业，在图块边界让其他作业先运行。 |
-| `rr` | 作业轮流各派发一个图块。 |
-| `mlfq` | 三个反馈级，同级作业轮转；派发配额分别为 1、2、4 块，用满后降级；有就绪作业等待满 16 次派发时统一提升。 |
+| 优先级 `priority` | 默认策略。先取高优图块，同级按入队顺序 |
+| 先来先服务 `fifo` | 忽略优先级标签，按全局入队顺序派发 |
+| 短作业优先 `sjf` | 选择估算总工作量最小的作业，连续派发到其等待图块耗尽 |
+| 最短剩余时间优先 `srtf` | 每次有空闲工作进程时，重新选择估算剩余工作量最小的作业 |
+| 时间片轮转 `rr` | 作业轮流各派发一个图块 |
+| 多级反馈队列 `mlfq` | 同级轮转，三级配额分别为 1、2、4 块，用满后降级。就绪作业等待满 16 次派发时统一提升 |
 
-这里的 SRTF、RR、MLFQ 是适用于图块任务的协作式版本，不是 Linux CPU 调度器，也不暂停正在计算的图块。工作量按像素数及操作权重估算：灰度/反色为 1，5×5 模糊为 25；数值不是毫秒。反馈级别、配额与选择原因随真实派发事件保存。动态切换不改变磁盘格式；服务重启后使用启动参数中的策略，并从镜像恢复未完成图块。
+调度单位是应用层图块，Linux 仍负责 CPU 调度。工作量按像素数乘以操作权重估算，灰度和反色权重为 1，高斯模糊为 25。切换策略不会中断已派发的图块。重启后使用启动参数 `--policy` 指定的策略。
 
-## 现场演示
+### 故障恢复与磁盘管理
 
-网页按标签页保存登录状态，同一浏览器的普通标签页可分别选择 Alice、Bob 和管理员。刷新保留当前页账号，复制页会先领取独立会话；切换或退出只撤销当前页的凭证。图片、图块和下载也使用当前页的登录请求，凭证不放进 URL。旧 Cookie 客户端仍可用于命令行验收。
+1. **验证主进程恢复**。运行普通样例，记下已完成块数。在「恢复实验」点「强杀主服务并恢复」并确认。独立控制服务会显示进度。重新登录后，核对保留块数、补算块数和最终校验结果。
+2. **验证整盘回滚**。点「创建整盘备份」，记下时间和编号。再提交一个可丢弃的样例，在备份列表中选择原备份，核对范围并确认「恢复此备份」。恢复会把所有账户的任务和文件一起回滚，备份后的任务将从当前镜像消失。系统会在恢复前自动备份当前状态。
+3. **释放空间**。点「任务管理」，勾选已结束的任务后点「删除所选」，或点「清理已完成」。确认前核对编号、账户和文件名。管理员操作涉及全部账户。运行中及排队任务受保护，已有整盘备份会保留。
 
-网页通过状态 epoch 和任务增量减少重复传输：初次或状态历史失配时读取完整快照，其后只更新变化及正在处理的任务；旧客户端仍获得完整状态。前台运行时约 650ms 刷新，空闲 1500ms，后台 2500ms；图片解码按 50ms 合帧。实验台关闭且无现场操作时不轮询控制服务，打开后先读取摘要，完整回放按运行编号仅加载一次。“运行样例”的每图块演示延时由服务参数决定，与网页刷新速度分别控制。
+1 GiB 镜像扣除元数据后约有 992 MiB 数据区。使用率达到 80% 时提醒，达到 95% 时暂停新提交。即使尚未到达阈值，空间估算或剩余 inode 不足也可能返回 HTTP 507。已接收的任务继续运行，系统不会自动删除历史任务。
 
-1. 以 `--tile-size 128 --demo-delay-ms 3000` 启动演示。管理员登录，点「运行样例」提交普通优先级灰度作业。
-2. 普通队列有等待图块时，直接点「插入高优」。队列卡会显示插入后的首次实际派发，以及接手的 PID。也可在同一浏览器的两个普通标签页分别登录 Alice 和 Bob，通过「新建任务」提交各自的任务。
-3. 点忙碌 PID 旁的「终止」并确认。工作台会在收到退出事件后定位实际受影响的图块，显示入队和重试状态。在 Linux 终端也可以用 `kill -KILL PID` 终止该服务的某个忙碌 worker。
-4. 在「全局进程时间线」点击失败区间，查看旧 PID、重新入队、再次派发和成功提交。管理员可在同一横轴查看同期任务，普通用户只看到自己的任务。点「导出轨迹」可得到 Perfetto 可读的 Chrome Trace Event JSON。
-5. 完成后点「校验结果」，从镜像读取原图与最终 PNG，对照整图 OpenCV 运算。对模糊作业还能展开「图块接缝实验」，比较带两像素邻边的实际结果与省略邻边的分块计算，热图标出后者的差异位置。
-6. 展开「实验台」，从 `/jobs` 点进文件查看 inode、物理块号和分配位图。「LRU 缓存」按钮会在独立临时镜像冷启动实验。安装[网页控制服务](deploy/README.zh-CN.md)后，「调度对比」可现场运行 1–3 轮真实比较；「恢复实验」可强杀主服务、创建整盘备份并选择备份恢复。操作进度独立于主服务，短暂断线时仍会更新；恢复后需要重新登录。恢复实验的旧记录可单独展开查看。
+## 本地启动
 
-![两个任务共享 PID 时间线，高优先级先获派发，右侧显示同一图块由新进程重试并提交](docs/evidence/dispatch-trace.png)
+使用 Linux、C++17、CMake 3.16+、OpenCV 4.2+ 和 Python 3。macOS 可使用 Linux 虚拟机或远程 Linux 主机。在 Ubuntu 上执行以下命令，启动参数与课堂演示一致。
 
 ```bash
-./build/tileflow --serial grayscale web/demo-workbench.jpg /tmp/tileflow-reference.png
-./build/tileflow --compare /tmp/tileflow-reference.png /path/to/download.png
+sudo apt-get update
+sudo apt-get install -y git build-essential cmake libopencv-dev python3
+git clone https://github.com/genius-horse/tileflow-os.git
+cd tileflow-os
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build -j 1
+(cd build && ctest --output-on-failure)
+TILEFLOW_DEMO_LOGIN=1 ./build/tileflow --image disk.img --port 8080 \
+  --workers 4 --tile-size 128 --demo-delay-ms 1000 --policy priority
 ```
 
-## 自动验收与实验
+打开 [本机工作台](http://127.0.0.1:8080/)。首次启动创建镜像，后续复用该文件。省略参数时，默认图块边长为 256 像素、演示延时为 0，样例块数和处理时间会不同。服务监听回环地址。远程调试可使用 SSH 端口转发，详见[云服务器维护指南](docs/CLOUD_SERVER.zh-CN.md)。
 
-```bash
-python3 scripts/acceptance.py --binary build/tileflow --evidence acceptance.json
-python3 scripts/acceptance.py --binary build/tileflow --benchmark --repeats 6 --evidence web/experiments/scheduling.json
-python3 scripts/acceptance.py --binary build/tileflow --benchmark --policies priority,fifo,sjf,srtf,rr,mlfq --repeats 1 --evidence six-policies.json
-python3 scripts/recovery_acceptance.py --binary build/tileflow --evidence docs/evidence/recovery.json
-python3 scripts/extension_evidence.py --binary build/tileflow
-python3 scripts/seam_acceptance.py --binary build/tileflow --evidence docs/evidence/seams.json
-```
-
-验收脚本启动独立的临时服务和镜像，检查账户权限、四进程并行、按优先级派发、两种进程终止方式、结果去重、串行逐像素对照以及重启后下载。策略实验关闭演示延时，用相同作业、进程数与提交脚本比较 FIFO 和优先级调度，记录各轮实际等待与完成时间。[集成验收事件与图像校验](docs/evidence/acceptance.json)
-
-实验台的「LRU 缓存」按「选一个实验 → 看缓存怎么变 → 比较结果」展示，默认比较 16 格与 17 格。点击「开始实验」后，在临时镜像上实际执行相同访问序列，再按容量回放缓存变化。主视图只显示当前缓存、当前访问和两项读取计数，最终命中率用条形图比较；容量自定义、物理块映射、读取前后及正式服务累计统计收在折叠详情中。每步来自 `Disk` 的真实缓存快照；暂停、单步和速度只控制回放，不改变服务器缓存算法或实验计数。
-
-容量可选 0–32 块，一次比较最多八种容量。预设包括：经典四块/12 次访问、24 块/96 次热点访问、32 块/128 次顺序扫描，以及默认的「常用数据与顺序读取」：17 块/116 次访问。默认实验先重复读取常用数据，再穿插其他数据，16 格和 17 格都能命中，17 格能保留更多数据。真实记录中，两者分别命中 48 次（41.4%）和 99 次（85.3%），17 格少读 51 次磁盘。旧无参数 CLI 和空请求仍运行经典序列；`--cache-bench locality|scan|thrash|classic` 选择新场景。
-
-「调度对比」点击「开始对比」即可运行，默认六种策略各一轮。「调整策略和轮数」收纳自定义选项；运行时主视图显示当前策略、整体进度、三个任务与四个工作进程，详细队列、PID 和日志折叠展示。完成后可回看时间线，直接定位高优任务到达和随后实际派发；队列计数、事件编号与派发依据收在回放详情中。下方各策略实测中位数沿用原有展示。测量关闭演示延时，回放速度不会改变原始等待时间。旧实验没有过程数据时仅显示原有统计，不补造轨迹。
-
-新版现场对比可勾选 2–6 种策略，每种 1–3 轮，采用相同的普通大模糊任务（117 块）、普通小反色任务（6 块）和高优模糊任务（2049×1537，63 块），共 186 个图块。高优任务约占三分之一，可观察连续多块派发；回放图例按实际记录标出各任务块数。各轮交替运行顺序，统计高优等待、大任务及小任务完成时间；每个策略共享相同输入、四个工作进程与零演示延时。
-
-```bash
-python3 scripts/process_visualization_acceptance.py --url http://127.0.0.1:8080 --repeats 1 --evidence process-visualization.json
-python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --url http://127.0.0.1:8080 --evidence cache-scenarios.json
-```
-
-上述验收需要启用网页控制服务；它仅创建一个受资源限制的独立调度实验，核对缓存真实轨迹和调度实时进度，不强杀或恢复主服务。课程演示模式不需要提供密码。密码模式下通过 `--credentials` 指定本机私有 JSON 文件，不能把密码放进命令行或源码。
-
-接缝实验使用常量图、单图块、跨边界的突变图、长图和宽图检查差异计数和热图像素。用 256 像素分块处理 1025×769 的随附样例，带邻边结果差异为 0，省略邻边后有 6233 个像素改变。不同的输入图像或切块大小会产生不同的差异数量。[逐像素对照与热图校验](docs/evidence/seams.json)
-
-![128 像素分块演示，带邻边的结果逐像素一致，省略邻边后沿内部块边界出现差异](docs/evidence/blur-boundaries.png)
-
-### 四项课程拓展的实测结果
-
-- **服务异常恢复**。在 20 个图块中有 4 个落盘、4 个执行中时向调度主进程发 SIGKILL，重启后保留前 4 块，只重新派发缺失的 16 块。最终 788,225 个像素与整图串行结果一致。单独在“图块落盘、清单尚未更新”的窗口中重启，已提交块的重复派发数为 0。两种 4 MiB 镜像写满场景均保留失败状态。[原始事件和校验](docs/evidence/recovery.json)
-- **LRU 块缓存**。用 `--cache-blocks N` 设置文件数据块缓存容量，0 关闭。相同的 12 次冷启动读取、容量为 0、1、2、4 块时，分别命中 0、0、5、8 次。网页和 `./build/tileflow --cache-bench` 共用一次真实磁盘实验。[缓存和磁盘验收](docs/evidence/storage.json)
-- **整盘备份恢复**。离线复制一份含成功作业的 16 MiB 镜像，再从备份恢复到新路径。三份镜像 SHA-256 相同。恢复后可以打开原作业目录，下载的 PNG 字节相同。服务持有源镜像或目标已存在时命令会退出。[备份与下载校验值](docs/evidence/storage.json)
-- **调度策略对比**。6 组配对实验交替运行优先级与全局 FIFO，固定图像、4 个进程、切块尺寸和提交条件，关闭演示延时。普通模糊图为 3073×2049，高优灰度图为 129×97，普通队列出现积压后提交高优作业。[逐轮数据与输入哈希](web/experiments/scheduling.json)
-
-以下是旧版双作业负载保存的 6 轮记录；新版三作业现场实验以各次运行编号和输入参数为准。
-
-| 旧版 6 轮中位数，毫秒 | 优先级 | 全局 FIFO |
-| --- | ---: | ---: |
-| 高优作业等待首次派发 | 128.5 | 8516 |
-| 高优作业提交至完成 | 255 | 9016 |
-| 普通作业提交至完成 | 9721.5 | 9567.5 |
-| 整批作业耗时 | 9721.5 | 9669 |
-
-这组负载下，高优作业在 6 组中均更早获得首次派发。普通作业在 5 组中耗时增加，整批耗时各有 3 组增加和缩短。等待时间从服务接纳作业算到首次派发，测量包含通信和镜像写入。
-
-停止持有镜像的实例后，可以用两个新文件名完成备份与恢复。
+- `TILEFLOW_DEMO_LOGIN=1` 开启免密选角与在线名单。密码模式可通过 `TILEFLOW_ALICE_PASSWORD`、`TILEFLOW_BOB_PASSWORD`、`TILEFLOW_ADMIN_PASSWORD` 设置账户凭据，在线名单关闭。
+- 现场调度对比和网页整盘操作需要[额外部署控制服务](deploy/README.zh-CN.md)。在开发环境中使用独立镜像，避免连接正在演示的控制服务。
+- 命令行备份、恢复和扩容需要先停止使用该镜像的服务，目标文件必须不存在。扩容不会就地修改源镜像。恢复旧备份时镜像容量随备份一起恢复。
 
 ```bash
 ./build/tileflow --backup disk.img course-backup.img
 ./build/tileflow --restore course-backup.img course-restored.img
-./build/tileflow --image course-restored.img --port 8080
+# 将已有的 1 GiB 镜像扩展为 2 GiB 的新镜像
+./build/tileflow --grow disk.img larger.img 2048
 ```
 
-仓库中已有的英文 [课程报告](docs/TileFlow%20OS%20Course%20Report.docx) 与 [答辩幻灯片](docs/TileFlow%20OS%20Defense.pptx) 对应上一版。当前实现和可复现实验见此页与验收脚本。
+## 自动验收
 
-## 实现
+在仓库根目录执行。以下测试启动临时实例或使用临时镜像，验收记录写到构建目录。调度通知测试覆盖管理员、任务本人和旁观用户，检查提示内容、账户隔离和自动消失。
 
-- **调度与 IPC**：`src/service.cpp` 按图块从两条 FIFO 队列派发，默认高优先，同级以入队顺序为准。每个槽位持有一条 Unix stream 套接字、实际的子进程 PID 和至多一个执行尝试。退出时用 `waitpid` 回收并重新派发未提交的图块。完整回包通过尝试编号、尺寸和字节数校验，写入镜像后才增加完成数。
-- **图像**：`src/worker.cpp` 用 OpenCV 完成解码、运算和编码。5×5 高斯模糊从原图提取额外两像素，回传中心区域。最终图像从镜像中已提交的图块按坐标重建。
-- **文件系统**：`src/disk.cpp` 实现 4096 字节块、超级块、inode 表、数据块位图、目录项与直接/间接块。服务端独占镜像。创建或替换先为完整内容分配空间并写入，再提交 inode 等元数据，镜像空间不足时回滚尚未提交的分配。每个作业位于 `/jobs/ID`，保存上传字节、`meta.json`、已提交图块和 `final.png`。
-- **可视化**：页面轮询服务端状态和递增事件编号。Canvas 从已落盘的 PNG 加载图块，时间条与图块历史用服务端记录的真实 PID、执行时间及状态绘制。
+```bash
+python3 scripts/acceptance.py --binary build/tileflow --evidence build/acceptance.json
+python3 scripts/tab_session_acceptance.py --evidence build/tabs.json
+python3 scripts/state_delta_acceptance.py --evidence build/delta.json
+python3 scripts/schedule_notices_acceptance.py
+python3 scripts/storage_management_acceptance.py
+python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --evidence build/cache.json
+python3 scripts/cache_live_acceptance.py
+python3 scripts/recovery_acceptance.py --binary build/tileflow --evidence build/recovery.json
+```
 
-首次派发前持久化图块的尝试编号和 PID。启动时根据镜像内的实际图块文件恢复，进行中的尝试保留到重启时的观测上限。元数据事务使用有界重做日志，先写新数据块并同步，再公布元数据。服务异常退出后请保留原路径的镜像及同目录的 `.tileflow-journal` 文件，重新打开以完成重放，之后用备份命令移到新位置。故障注入覆盖 Linux 进程被强杀，物理掉电未实测。事件流保留当前运行最近 4096 条，图块尝试历史随作业元数据保存。
+用命令行复现一组 LRU 读取和六策略对比。LRU 场景参数依次为 `thrash`、`focus`、`album`、`switching`，对应上表四行。
+
+```bash
+./build/tileflow --cache-bench thrash > build/thrash.json
+python3 scripts/acceptance.py --binary build/tileflow --benchmark \
+  --policies priority,fifo,sjf,srtf,rr,mlfq --repeats 1 --evidence build/six-policies.json
+```
+
+更多测试包括 [文件系统与备份](scripts/extension_evidence.py)、[模糊接缝](scripts/seam_acceptance.py) 和 [带控制服务的网页实验](scripts/process_visualization_acceptance.py)。网页实验需要独立配置好的测试站点。
+
+## 实现与源码
+
+| 模块 | 实现 |
+| --- | --- |
+| [调度器](src/service.cpp) 与 [策略选择](include/tileflow/scheduling.hpp) | 使用 Unix 域套接字派发，每个工作进程最多执行一个图块。主进程用 `waitpid` 回收退出的进程，根据提交状态决定是否重派 |
+| [图像处理](src/worker.cpp) | OpenCV 负责解码、运算和编码。高斯模糊多取两像素邻边，只回传中心区域。最终图像按坐标拼接 |
+| [文件系统](src/disk.cpp) | 使用 4096 字节块、超级块、inode 表、位图、目录项和直接及间接索引。每个作业在 `/jobs/ID` 下保存原图、`meta.json`、图块和 `final.png` |
+| [工作台](web/app.js)、[会话](web/session.js) 与 [时间线](web/trace.js) | 首次拉取完整快照，之后获取变化和执行中的任务。前台活跃时约 400 ms 更新一次，后台间隔约 2.5 秒。JPEG 预览按需加载，下载和逐像素校验使用无损 PNG |
+| [LRU 容量对比](web/cache-lab.js) 与 [命令行实验](src/storage_cli.cpp) | 记录每次真实读取前后的块顺序、命中和淘汰。工作台回放测量结果。主服务可通过 `--cache-blocks` 设置缓存格数，默认 64 格 |
+| [现场实验](web/control.js) 与 [控制服务](control/helper.py) | 独立执行调度对比、主进程故障注入、整盘备份和恢复，主服务短暂断开时仍可报告进度 |
+
+首次派发前持久化尝试编号和 PID。恢复时按镜像内实际存在的图块文件判断进度，避免重复计算已提交的图块。元数据事务使用有界重做日志。服务异常退出后，请保留原镜像和同目录的 `.tileflow-journal` 文件，供启动时重放。事件流保留最近 4096 条，图块尝试历史随作业保存。测试覆盖 Linux 进程异常退出，未验证物理掉电。
+
+## 历史实验记录
+
+[集成验收](docs/evidence/acceptance.json) · [课程报告](docs/TileFlow%20OS%20Course%20Report.docx) · [答辩幻灯片](docs/TileFlow%20OS%20Defense.pptx)
+
+报告和幻灯片对应早期版本。下列数字来自仓库保存的实验记录，现场结果请以本次运行编号和输入参数为准。
+
+- [服务异常恢复](docs/evidence/recovery.json)中，20 个图块已有 4 个落盘。主进程重启后保留这 4 块，补算 16 块，最终 788,225 个像素与串行计算一致。
+- [磁盘、缓存与整盘备份](docs/evidence/storage.json)记录了 12 次经典读取。容量为 0、1、2、4 时分别命中 0、0、5、8 次。离线备份和恢复后的镜像与源镜像 SHA-256 一致。
+- [模糊接缝实验](docs/evidence/seams.json)将 1025 × 769 的样例按 256 像素分块。带邻边的结果与整图一致，省略邻边后有 6,233 个像素不同。
+
+![模糊接缝热图展示省略邻边带来的差异](docs/evidence/blur-boundaries.png)
+
+<details>
+<summary>查看旧版 FIFO 与优先级调度的 6 轮对照</summary>
+
+[原始记录与输入哈希](web/experiments/scheduling.json)使用一个 3073 × 2049 的普通模糊任务和一个 129 × 97 的高优灰度任务。两种策略交替运行，均使用四个工作进程，关闭演示延时。
+
+| 6 轮中位数（毫秒） | 优先级 | 全局 FIFO |
+| --- | ---: | ---: |
+| 高优任务等待首次派发 | 128.5 | 8516 |
+| 高优任务提交至完成 | 255 | 9016 |
+| 普通任务提交至完成 | 9721.5 | 9567.5 |
+| 整批任务耗时 | 9721.5 | 9669 |
+
+高优作业在 6 组中均更早获得首次派发。普通作业在 5 组中耗时增加，整批耗时各有 3 组增加和缩短。
+
+</details>
 
 ## 依赖与参考
 
@@ -133,7 +177,7 @@ python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --url http
 - [nlohmann/json](https://github.com/nlohmann/json) 提供 JSON 读写，MIT。固定版本及许可证位于 `third_party/`。
 - [OpenCV](https://github.com/opencv/opencv) 提供图像运算，按实际链接的版本适用其 [许可证](https://opencv.org/license/)。
 - [xv6 磁盘结构](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/fs.h) 与 [块分配实现](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/fs.c) 用作文件系统结构参考。[Ray 任务状态](https://docs.ray.io/en/latest/ray-observability/reference/doc/ray.util.state.common.TaskState.html) 用作区分任务与执行尝试的参考。
-- 崩溃恢复参考了物理重做日志、同步顺序与任务尝试保留，再按本项目镜像格式、独立进程和调度策略实现。[xv6 提交与重放](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/log.c) · [SQLite 原子提交](https://www.sqlite.org/atomiccommit.html) · [Ray 重派实现](https://github.com/ray-project/ray/blob/master/src/ray/core_worker/task_manager.cc)
+- 崩溃恢复实现参考了以下资料。[xv6 提交与重放](https://github.com/mit-pdos/xv6-riscv/blob/riscv/kernel/log.c) · [SQLite 原子提交](https://www.sqlite.org/atomiccommit.html) · [Ray 重派实现](https://github.com/ray-project/ray/blob/master/src/ray/core_worker/task_manager.cc)
 - 轨迹从浏览器导出后可在 Perfetto UI 中用 Open trace file 打开，按实际 PID 检查执行区间和瞬时事件。[Perfetto 支持的轨迹格式](https://perfetto.dev/docs/getting-started/other-formats)
 - 进程泳道、任务色块、队列计数和渐进拼图的布局参考 [Perfetto](https://perfetto.dev/docs/visualization/perfetto-ui#track-event-selections)、[Dask Dashboard](https://docs.dask.org/en/stable/dashboard.html#task-stream)、[bull-board](https://github.com/felixmosh/bull-board) 和 [Leaflet rastercoords](https://commenthol.github.io/leaflet-rastercoords/)。工作台使用原生 CSS、Canvas 和 JavaScript。
-- 登录封面和两种演示样例取自同一张内置 ImageGen 图。普通图位于 `web/demo-workbench.jpg`，高优图位于 `web/demo-priority.jpg`。画面提示词描述了蓝调时刻的雪峰、松林与静水，铜橙和淡紫晚霞倒映在湖面，并要求画面有均匀分布的纹理。
+- 登录封面和两种演示样例取自同一张内置 ImageGen 图。浏览器按样例类型从 `web/demo-workbench.jpg` 生成两种尺寸的 JPEG 再提交。画面提示词描述了蓝调时刻的雪峰、松林与静水，铜橙和淡紫晚霞倒映在湖面，并要求画面有均匀分布的纹理。

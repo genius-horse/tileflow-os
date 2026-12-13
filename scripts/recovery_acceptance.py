@@ -141,6 +141,10 @@ int main(int argc, char** argv) {
     if (argc != 3 && argc != 4) return 2;
     tileflow::Disk disk(argv[1], 0);
     const std::string base = std::string("/jobs/") + argv[2];
+    if (argc == 4 && std::string(argv[3]) == "fill") {
+        disk.put("/external-fill", tileflow::Bytes(992 * 4096));
+        return 0;
+    }
     if (argc == 4) {
         if (std::string(argv[3]) != "replace-final") return 2;
         tileflow::Bytes data{std::istreambuf_iterator<char>(std::cin), {}};
@@ -204,12 +208,17 @@ int main(int argc, char** argv) {
 
 
 def disk_full(binary, web, disk, width, height, failure_stage):
-    with instance(binary, web, disk, capacity=4) as (_, admin, _):
+    with instance(binary, web, disk, capacity=8) as (_, admin, _):
         first = admin.submit("prior.png", png(97, 91, 5), "invert", "normal")
         finish(admin, [first])
         sha = hashlib.sha256(admin.call(f"/api/jobs/{first}/result")).hexdigest()
+    # Simulate loss of space AFTER admission so the runtime failure path still
+    # runs even though new submissions now have a conservative capacity check.
+    with instance(binary, web, disk, delay=3000) as (_, admin, _):
         second = admin.submit("too-large.png", png(width, height, 8), "invert", "normal")
 
+    subprocess.run([str(disk.parent / "fixture-boundary"), str(disk), str(second), "fill"], check=True)
+    with instance(binary, web, disk) as (_, admin, _):
         def failed():
             job = jobs_by_id(admin.state())[second]
             return job if job["status"] == "failed" and all(t["status"] != "running" for t in job["tiles"]) else None
@@ -220,7 +229,7 @@ def disk_full(binary, web, disk, width, height, failure_stage):
             check(0 < before["done"] < before["total"], "Expected a failure while storing tile PNGs")
         else:
             check(before["done"] == before["total"], "Expected a failure while storing the final PNG")
-    with instance(binary, web, disk, capacity=4) as (_, admin, _):
+    with instance(binary, web, disk, capacity=8) as (_, admin, _):
         after = jobs_by_id(admin.state())[second]
         check(after["status"] == "failed" and after["done"] == before["done"] and
               after["error"], f"Full-disk job lost progress or failure state: {after['status']}, {after['done']}")
@@ -228,7 +237,7 @@ def disk_full(binary, web, disk, width, height, failure_stage):
             check(old == new, f"Full-disk tile receipt changed on restart: {old} -> {new}")
         check(hashlib.sha256(admin.call(f"/api/jobs/{first}/result")).hexdigest() == sha, "Prior result lost")
         admin.call(f"/api/jobs/{second}/result", status=404)
-        return {"capacity_mib": 4, "stage": failure_stage,
+        return {"capacity_mib": 8, "offline_fill_blocks": 992, "stage": failure_stage,
                 "status_after_restart": after["status"], "error": after["error"],
                 "committed": after["done"], "total": after["total"], "prior_result_sha256": sha}
 

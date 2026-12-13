@@ -105,7 +105,7 @@ class Client:
         return json.loads(self.call("/api/login", method="POST", body=body,
                                     headers={"Content-Type": "application/json"}, status=status))
 
-    def submit(self, filename, image, op, priority):
+    def submit(self, filename, image, op, priority, status=201):
         boundary = "tileflow-" + uuid.uuid4().hex
         fields = []
         for name, value in [("op", op), ("priority", priority)]:
@@ -114,9 +114,10 @@ class Client:
         fields.append(f'--{boundary}\r\nContent-Disposition: form-data; name="image"; '
                       f'filename="{filename}"\r\nContent-Type: image/png\r\n\r\n'.encode())
         fields.extend((image, f"\r\n--{boundary}--\r\n".encode()))
-        return json.loads(self.call("/api/jobs", method="POST", body=b"".join(fields),
+        result = json.loads(self.call("/api/jobs", method="POST", body=b"".join(fields),
                                     headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
-                                    status=201))["id"]
+                                    status=status))
+        return result["id"] if status == 201 else result["error"]
 
     def state(self, since=0):
         return json.loads(self.call(f"/api/state?since={since}"))

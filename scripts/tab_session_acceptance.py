@@ -124,6 +124,37 @@ def isolated_mode(demo, directory):
                 os.environ[key] = value
 
 
+def check_presence(browser, alice, bob, admin, demo):
+    def poll(tab, key):
+        return json.loads(tab.call("/api/state?delta=1", headers={
+            "X-TileFlow-Browser": key, "User-Agent": "Example (Windows) Firefox/123.0"}))
+
+    shared, remote = "a" * 32, "b" * 32
+    check("online" not in alice.state(), "Non-browser requests should not register a tab")
+    Tab(browser).post("/api/session/leave", status=401)
+    if not demo:
+        check("online" not in poll(alice, shared), "Password mode exposed presence")
+        return
+    alice.call("/api/state", headers={"X-TileFlow-Browser": "bad"}, status=400)
+    check(len(poll(alice, shared)["online"]) == 1, "Idle logins counted as open tabs")
+    poll(bob, shared)
+    poll(admin, remote)
+    rows = poll(alice, shared)["online"]
+    check(len(rows) == 3 and all(set(row) == {"username", "role", "device", "label", "current"}
+        and row["label"] == "Windows · Firefox" for row in rows), "Roster exposed extra data")
+    users = {row["username"]: row for row in rows}
+    check(users["alice"]["device"] == users["bob"]["device"] != users["admin"]["device"]
+          and users["admin"]["role"] == "admin" and users["alice"]["current"]
+          and sum(row["current"] for row in rows) == 1, "Device grouping or current tab is wrong")
+    duplicate = alice.fork("alice")
+    check(len(poll(duplicate, shared)["online"]) == 4, "Same-role tabs collapsed")
+    duplicate.post("/api/logout")
+    bob.post("/api/session/leave")
+    check({row["username"] for row in poll(admin, remote)["online"]} == {"admin", "alice"},
+          "Logout or page close left stale entries")
+    check(len(poll(bob, shared)["online"]) == 3, "Page restore lost authentication")
+
+
 def run_mode(binary, web, directory, demo):
     with isolated_mode(demo, directory), server(binary, web, directory / "private.img", 25) as (port, _):
         browser = SharedBrowser(port)
@@ -145,6 +176,7 @@ def run_mode(binary, web, directory, demo):
         check(len({alice.token, bob.token, admin.token}) == 3, "Independent logins reused a tab bearer")
         for tab, name in ((alice, "alice"), (bob, "bob"), (admin, "admin")):
             principal(tab, name)
+        check_presence(browser, alice, bob, admin, demo)
         if not demo:
             Tab(browser).post("/api/quick-login", {"username": "admin"}, status=401)
 

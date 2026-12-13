@@ -292,6 +292,48 @@ void killAt(const char* phase, Operation operation) {
     require(WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL, "transaction never reached crash phase");
 }
 
+void growthAndAtomicRemoval() {
+    TempImage small, large;
+    ::unlink(large.path.c_str());
+    const Bytes payload(1041 * block_size + 11, 74);
+    std::uint32_t identity;
+    {
+        Disk disk(small.path, 2048 * block_size);
+        disk.mkdir("/jobs");
+        for (int i = 1; i <= 18; ++i) disk.mkdir("/jobs/" + std::to_string(i));
+        disk.mkdir("/jobs/1/tiles");
+        disk.put("/jobs/1/tiles/0", payload);
+        disk.put("/jobs/18/result", {71});
+        identity = disk.inspect("/jobs/1/tiles/0").target.inode;
+        require(disk.treeBlocks("/jobs/1") == 1042 + 3 + 2, "indirect block accounting");
+    }
+    expectError(std::errc::invalid_argument, [&] { Disk::copyImage(small.path, large.path, 1024 * block_size); });
+    Disk::copyImage(small.path, large.path, 4096 * block_size);
+    expectError(std::errc::file_exists, [&] { Disk::copyImage(small.path, large.path, 8192 * block_size); });
+    DiskStats before;
+    {
+        Disk disk(large.path, 0);
+        require(disk.inspect("/jobs/1/tiles/0").target.inode == identity &&
+                disk.read("/jobs/1/tiles/0") == payload, "expanded file changed");
+        before = disk.stats();
+        expectError(std::errc::no_such_file_or_directory, [&] { disk.removeTrees("/jobs", {"1","99"}); });
+        require(disk.exists("/jobs/1/tiles/0"), "partial batch delete");
+    }
+    auto remove = [&] { Disk disk(large.path, 0); disk.removeTrees("/jobs", {"1","2","3","4"}); };
+    killAt("journal-prepared", remove);
+    { Disk disk(large.path, 0); require(disk.list("/jobs").size() == 18, "uncommitted batch deletion"); }
+    killAt("journal-committed", remove);
+    Disk disk(large.path, 0);
+    require(disk.list("/jobs").size() == 14 && !disk.exists("/jobs/1") &&
+            disk.read("/jobs/18/result") == Bytes({71}), "committed batch deletion");
+    require(disk.stats().free_blocks == before.free_blocks + 1048 &&
+            disk.stats().free_inodes == before.free_inodes + 6, "delete did not reclaim blocks/inodes");
+    disk.put("/new", payload);
+    require(disk.read("/new") == payload, "reallocated blocks");
+    Disk original(small.path, 0);
+    require(original.read("/jobs/1/tiles/0") == payload, "growth modified source");
+}
+
 void crashRecovery() {
     const Bytes old(17 * block_size + 1, 1), next(1039 * block_size + 3, 7);
     for (const std::string op : {"create", "replace", "remove", "mkdir"}) {
@@ -384,6 +426,7 @@ int main() {
         cacheSnapshots();
         backupRestore();
 #ifdef TILEFLOW_DISK_TESTING
+        growthAndAtomicRemoval();
         crashRecovery();
         interruptedFormatAndCorruptJournal();
 #endif

@@ -20,6 +20,38 @@ struct CacheWorkload {
 };
 
 CacheWorkload workload(const std::string& scenario) {
+    if (scenario == "lesson") return {scenario, "谁会被换掉？", "读完 A、B、C 后再读 A，接着放入 D。",
+        4, 3, {0, 1, 2, 0, 3, 1}, {3}};
+    if (scenario == "focus") {
+        CacheWorkload value{scenario, "放大查看细节", "先看中心 12 块。每次查看 10 个新块，再沿原路返回中心。",
+            62, 16, {}, {16, 24}};
+        for (unsigned i = 0; i < 12; ++i) value.trace.push_back(i);
+        for (unsigned round = 0; round < 5; ++round) {
+            for (unsigned i = 0; i < 10; ++i) value.trace.push_back(12 + round * 10 + i);
+            for (unsigned i = 0; i < 12; ++i) value.trace.push_back(round % 2 ? i : 11 - i);
+        }
+        return value;
+    }
+    if (scenario == "album") {
+        CacheWorkload value{scenario, "来回翻相册", "按顺序浏览 36 张缩略图，翻到末尾再往回翻，共两个来回。",
+            36, 20, {0}, {20, 32}};
+        for (unsigned round = 0; round < 2; ++round) {
+            for (unsigned i = 1; i < value.working_set; ++i) value.trace.push_back(i);
+            for (unsigned i = value.working_set - 1; i > 0; --i) value.trace.push_back(i - 1);
+        }
+        return value;
+    }
+    if (scenario == "switching") {
+        CacheWorkload value{scenario, "两张图来回切换", "两张图各占 16 块。每看完一张，再回看后 8 块，然后换图。",
+            32, 24, {}, {24, 32}};
+        for (unsigned round = 0; round < 3; ++round) {
+            for (const unsigned base : {0U, 16U}) {
+                for (unsigned i = 0; i < 16; ++i) value.trace.push_back(base + i);
+                for (unsigned i = 16; i > 8; --i) value.trace.push_back(base + i - 1);
+            }
+        }
+        return value;
+    }
     if (scenario == "classic") return {scenario, "经典四块访问", "四个逻辑块的短序列，适合第一次理解命中与淘汰。",
         4, 2, {0, 1, 0, 1, 2, 0, 3, 0, 1, 0, 1, 2}, {0, 1, 2, 4}};
     if (scenario == "locality") {
