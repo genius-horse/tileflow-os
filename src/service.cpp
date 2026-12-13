@@ -2,6 +2,7 @@
 #include "base64.hpp"
 #include "control_client.hpp"
 #include "seams.hpp"
+#include "resources.hpp"
 #include "storage_cli.hpp"
 #include "tileflow/disk.hpp"
 #include "tileflow/worker.hpp"
@@ -675,11 +676,11 @@ public:
                 {"heatmap_png_base64", std::move(result.heatmap_png_base64)}};
     }
 
-    Json inspect(const Account& user, const std::string& path, std::size_t offset) {
+    Json inspect(const Account& user, const std::string& path, std::size_t offset, bool bitmap) {
         if (user.role != "admin") throw HttpError(403, "需要管理员权限");
         DiskInspection view;
         try {
-            view = disk_.inspect(path, offset);
+            view = disk_.inspect(path, offset, bitmap);
         } catch (const std::system_error& e) {
             if (e.code().value() == ENOENT || e.code().value() == ENOTDIR)
                 throw HttpError(404, "镜像内未找到此路径");
@@ -694,11 +695,13 @@ public:
         Json children = Json::array(), buckets = Json::array();
         for (const auto& child : view.children) children.push_back(entry(child));
         for (const auto& b : view.occupancy) buckets.push_back({b.first, b.count, b.used});
-        return {{"target", entry(view.target)}, {"block_size", view.block_size}, {"blocks", view.blocks},
+        Json data = {{"target", entry(view.target)}, {"block_size", view.block_size}, {"blocks", view.blocks},
                 {"inode_start", view.inode_start}, {"bitmap_start", view.bitmap_start},
                 {"data_start", view.data_start}, {"file_blocks", view.file_blocks},
                 {"pointers", view.pointers}, {"occupancy", std::move(buckets)},
                 {"entry_count", view.entry_count}, {"children", std::move(children)}};
+        if (bitmap) data["bitmap"] = base64(view.bitmap);
+        return data;
     }
 
     void terminate(const Account& user, pid_t pid) {
@@ -1408,6 +1411,14 @@ int serve(const Config& options) {
         }
         reply(response, {{"status", "ok"}});
     }));
+    http.Post("/api/recovery-watch", endpoint([&](const auto& request, auto& response) {
+        scheduler.identify(request);
+        try {
+            reply(response, create_recovery_watch());
+        } catch (const ControlClientError& error) {
+            throw HttpError(503, error.what());
+        }
+    }));
     http.Post("/api/control-session", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);
         if (user.role != "admin") throw HttpError(403, "需要管理员权限");
@@ -1423,6 +1434,8 @@ int serve(const Config& options) {
         const bool delta = request.has_param("delta") && request.get_param_value("delta") == "1";
         const auto epoch = request.has_param("epoch") ? request.get_param_value("epoch") : std::string{};
         auto result = scheduler.state(user, since, delta, epoch, request.get_param_value("cache") == "1");
+        if (user.role == "admin" && request.get_param_value("resources") == "1")
+            result["resources"] = resource_sample(options.disk, result.at("workers"));
         if (demo_login && request.has_header("X-TileFlow-Browser"))
             result["online"] = scheduler.presence(request);
         reply(response, result);
@@ -1480,7 +1493,7 @@ int serve(const Config& options) {
         const auto page = request.has_param("offset") ? request.get_param_value("offset") : "0";
         if (page.empty() || page.size() > 9 || page.find_first_not_of("0123456789") != std::string::npos)
             throw HttpError(400, "目录偏移无效");
-        reply(response, scheduler.inspect(account, path, std::stoul(page)));
+        reply(response, scheduler.inspect(account, path, std::stoul(page), request.get_param_value("bitmap") == "1"));
     }));
     http.Post(R"(/api/storage/reread/(\d+)/(\d+))", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);

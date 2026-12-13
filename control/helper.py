@@ -12,6 +12,7 @@ from dataclasses import dataclass
 import fcntl
 import grp
 import hashlib
+import hmac
 from http.server import BaseHTTPRequestHandler
 import json
 import os
@@ -594,6 +595,7 @@ class Controller:
         self.cfg, self.runtime = config, runtime or Runtime(config)
         self.lock = threading.RLock()
         self.sessions, self.operations = {}, {}
+        self.watch_key = secrets.token_bytes(32)
         self.preview_lock = threading.Lock()
         self.previews = {}
         # Separate purpose and storage from privileged experiment bearer tokens.
@@ -889,6 +891,30 @@ class Controller:
             self._expire_shortcuts(now())
             self.shortcut_sessions.pop(token, None)
         return {"revoked": True}
+
+    def _watch_token(self, expires):
+        tag = hmac.new(self.watch_key, expires.encode("ascii"), "sha256").hexdigest()
+        return expires + "_" + tag
+
+    def watch(self, body):
+        # Read-only grants survive a main-process restart, never an independent
+        # helper restart. They have no entry in the privileged session table.
+        require(body == {}, "通知请求不接受参数")
+        expires = now() + 30 * 60 * 1000
+        return {"token": self._watch_token(str(expires)), "expires_at": expires}
+
+    def notice(self, authorization):
+        match = re.fullmatch(r"Bearer ([0-9]{13})_[0-9a-f]{64}", authorization or "")
+        require(match and int(match[1]) > now() and
+                hmac.compare_digest(authorization[7:], self._watch_token(match[1])), "通知凭证已过期", 401)
+        with self.lock:
+            latest = max((op for op in self.operations.values() if op["action"] in
+                          ("backup", "restore", "crash")), key=lambda op: op["created_at"], default=None)
+            if not latest or (latest.get("finished_at") and now() - latest["finished_at"] > 60000):
+                return {"notice": None}
+            # Never include admin logs, errors, account data, PID or backup IDs.
+            return {"notice": {k: latest.get(k) for k in
+                               ("action", "status", "phase", "created_at", "finished_at")}}
 
     def state(self, compact=False):
         service = self.runtime.service_state()
@@ -1191,12 +1217,15 @@ class Handler(BaseHTTPRequestHandler):
         value = self.headers.get("Content-Length", "0")
         require(value.isdigit() and int(value) <= MAX_BODY, "控制请求不能超过 64 KiB", 413)
         internal = {"/internal/session": controller.mint,
+                    "/internal/watch": controller.watch,
                     "/internal/shortcuts/issue": controller.shortcut_issue,
                     "/internal/shortcuts/resolve": controller.shortcut_resolve,
                     "/internal/shortcuts/revoke": controller.shortcut_revoke}
         if self.path in internal and self.command == "POST":
             require(self._peer_uid() == controller.cfg.allowed_session_uid, "内部会话调用方无权访问", 403)
             return 200, internal[self.path](self._body())
+        if self.command == "GET" and self.path == "/api/control/notice":
+            return 200, controller.notice(self.headers.get("Authorization"))
         token = controller.authorize(self.headers.get("Authorization"))
         if self.command == "GET" and self.path == "/api/control/state":
             if self.headers.get("X-TileFlow-Control-Summary") == "1":

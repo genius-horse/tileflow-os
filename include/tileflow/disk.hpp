@@ -27,6 +27,7 @@ struct DiskInspection {
     std::uint64_t file_blocks;
     std::vector<std::uint32_t> pointers;
     std::vector<BlockBucket> occupancy;
+    Bytes bitmap;
     std::size_t entry_count;
     std::vector<DiskEntry> children;
 };
@@ -83,7 +84,7 @@ public:
     std::size_t treeBlocks(const std::string& path) const;
     DiskStats stats() const;
     DiskCacheSnapshot cacheSnapshot(bool with_history = false) const;
-    DiskInspection inspect(const std::string& path, std::size_t offset = 0) const;
+    DiskInspection inspect(const std::string& path, std::size_t offset = 0, bool bitmap = false) const;
     // Offline whole-image backup or restore. Destination must be a new path.
     static void copyImage(const std::string& source, const std::string& destination,
                           std::size_t grow_to = 0);

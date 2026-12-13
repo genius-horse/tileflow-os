@@ -209,6 +209,7 @@ function scheduleSync(delay) {
 
 function stateRequestPath() {
   const query = new URLSearchParams({ delta: '1', since: String(newestSeq) });
+  if (!state || state.user.role === 'admin') query.set('resources', '1');
   if (state?.state_epoch) query.set('epoch', state.state_epoch);
   return '/api/state?' + query;
 }
@@ -297,6 +298,7 @@ async function sync(token) {
     renderWorkspace();
     renderScheduleNotices();
     window.TileFlowControl?.update(state);
+    window.TileFlowLive.update(state, demoMode, chooseAccount);
     window.TileFlowLab?.update(state);
   } catch (error) {
     if (token !== generation) return;
@@ -307,6 +309,7 @@ async function sync(token) {
     syncError = true;
     show('schedule-notices', false);
     connection('error', '连接中断 · 重试中');
+    window.TileFlowLive.disconnected();
     if (!state) showError('login-error', error.message);
   } finally {
     if (activeSync === token) activeSync = null;
@@ -317,6 +320,7 @@ async function sync(token) {
 function endSession(expired) {
   connection('pending', '正在连接');
   window.TileFlowControl?.authenticationLost();
+  window.TileFlowLive.leave(expired);
   generation += 1;
   window.TileFlowSession.clear();
   clearImageAssets();

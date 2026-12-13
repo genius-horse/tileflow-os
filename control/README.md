@@ -43,9 +43,20 @@ Restart the web proxy after changing its supplementary groups.
 Proxy only `/api/control/*` to this socket. Do **not** expose `/internal/session`
 through Caddy. Internal session creation verifies Linux `SO_PEERCRED` against
 the configured application UID; the C++ endpoint must first authorize the
-administrator. Public helper endpoints require the returned random bearer token.
+administrator. Privileged helper endpoints require the returned random bearer token.
 Tokens live only in memory, expire after one hour, and are never included in
 saved results or logs. Restarting the helper invalidates existing tokens.
+
+## Read-only recovery notices
+
+Authenticated tabs request a 30-minute read-only grant from the C++ service
+at `POST /api/recovery-watch`. It calls `/internal/watch` over the same
+UID-checked socket. Never expose internal paths to the proxy. The helper checks
+the grant independently of admin sessions. Only `GET /api/control/notice`
+accepts it. This route returns the most recent crash, backup or restore phase,
+status and timing until 60 seconds after completion. There are no operation IDs,
+logs, filenames, per-user details or commands. Recovery counts come from the
+user's own authenticated state after signing in again.
 
 ## Verified-browser account shortcuts
 

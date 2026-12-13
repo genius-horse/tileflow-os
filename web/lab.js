@@ -2,10 +2,11 @@
 
 window.TileFlowLab = (() => {
   const tabs = { disk: '磁盘与 inode', cache: 'LRU 缓存', scheduling: '调度对比', recovery: '恢复实验' };
-  let state, body, selected = 'disk', path = '/jobs', offset = 0, revision = 0, initialized = false;
+  let state, body, selected = 'disk', revision = 0, initialized = false;
   let reopenRecovery = false;
-  let cachePanel, cacheSettings = {};
+  let diskPanel, cachePanel, cacheSettings = {};
   function clearVisuals() {
+    diskPanel?.dispose(); diskPanel = null;
     cachePanel?.dispose();
     cachePanel = null;
   }
@@ -29,20 +30,15 @@ window.TileFlowLab = (() => {
     row.append(...items);
     return row;
   }
-  async function request(url, method = 'GET', payload) {
-    const response = await window.TileFlowSession.fetch(url, { method, cache: 'no-store', ...(payload === undefined ? {} : {
+  async function request(url, method = 'GET', payload, signal) {
+    const response = await window.TileFlowSession.fetch(url, { method, signal, cache: 'no-store', ...(payload === undefined ? {} : {
       headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
     }) });
     if (!response.ok) {
       const error = await response.json().catch(() => null);
-      throw new Error(error?.error || `读取失败（${response.status}）`);
+      throw Object.assign(new Error(error?.error || `读取失败（${response.status}）`), {status: response.status});
     }
     return response.json();
-  }
-  function navigate(next, nextOffset = 0) {
-    path = next;
-    offset = nextOffset;
-    render();
   }
   function section(title, ...elements) {
     const block = el('section', undefined, 'lab-section');
@@ -63,53 +59,6 @@ window.TileFlowLab = (() => {
       }
     }
     return t;
-  }
-  function occupancy(view) {
-    const map = el('div', undefined, 'lab-blockmap');
-    const readout = note('选择色块查看物理块号和占用。紫框标记当前 inode 的前 32 个数据块所在区间。');
-    for (const [start, count, used] of view.occupancy) {
-      const label = `块 ${start}–${start + count - 1}，已用 ${used} / ${count}`;
-      const b = button('', () => { readout.textContent = label; }, 'lab-bucket');
-      b.title = label;
-      b.setAttribute('aria-label', label);
-      b.style.setProperty('--density', used ? (0.25 + 0.75 * used / count).toFixed(3) : '0');
-      if (view.pointers.some(p => p >= start && p < start + count)) b.classList.add('selected-block');
-      map.append(b);
-    }
-    return section('数据区块位图', map, readout);
-  }
-  function diskView(view) {
-    const t = view.target;
-    const parent = path.replace(/\/[^/]+\/?$/, '') || '/';
-    const facts = note(`inode ${t.inode}　·　${t.directory ? '目录' : '文件'}　·　${t.bytes.toLocaleString()} 字节　·　${view.file_blocks} 个数据块`);
-    const goUp = button('上一级', () => navigate(parent));
-    goUp.disabled = path === '/';
-    const browser = section(path, controls(goUp, button('刷新', render)), facts);
-    if (view.pointers.length) {
-      const p = el('code', view.pointers.join(' · ') + (view.file_blocks > view.pointers.length ? ' …' : ''), 'lab-pointers');
-      browser.append(el('h4', '物理数据块号'), p);
-    }
-    if (t.directory) {
-      const items = el('div', undefined, 'lab-entries');
-      for (const child of view.children) {
-        const link = button((child.directory ? '▸ ' : '') + child.name, () => navigate((path === '/' ? '' : path) + '/' + child.name));
-        link.title = `inode ${child.inode} · ${child.bytes} 字节`;
-        items.append(link);
-      }
-      const pager = controls();
-      if (offset > 0) pager.append(button('上一页', () => navigate(path, Math.max(0, offset - 48))));
-      if (offset + view.children.length < view.entry_count) pager.append(button('下一页', () => navigate(path, offset + 48)));
-      browser.append(el('h4', `目录项 · ${view.entry_count}`), items, pager);
-    }
-    const ranges = [
-      ['超级块', '0'], ['inode 表', `${view.inode_start}–${view.bitmap_start - 1}`],
-      ['位图', `${view.bitmap_start}–${view.data_start - 1}`], ['数据区', `${view.data_start}–${view.blocks - 1}`],
-    ];
-    const bands = el('div', undefined, 'lab-regions');
-    for (const [label, range] of ranges) {
-      const part = el('div'); part.append(el('strong', label), el('small', range)); bands.append(part);
-    }
-    return [section(`镜像布局 · 每块 ${view.block_size / 1024} KiB`, bands), browser, occupancy(view)];
   }
   function schedulingView(data) {
     const names = window.TileFlowProcessVisuals?.policies || {};
@@ -178,7 +127,11 @@ window.TileFlowLab = (() => {
     body.replaceChildren(note('读取中…'));
     try {
       let panels;
-      if (choice === 'disk') panels = diskView(await request('/api/storage/inspect?' + new URLSearchParams({ path, offset })));
+      if (choice === 'disk') {
+        diskPanel = window.TileFlowDisk.mount({ request, button, el, controls, note });
+        diskPanel.update(state);
+        panels = [diskPanel.element];
+      }
       if (choice === 'cache') {
         cachePanel = window.TileFlowCacheLab.mount(cacheSettings, request);
         panels = [cachePanel.element];
@@ -211,8 +164,6 @@ window.TileFlowLab = (() => {
   }
   return {
     update(data) {
-      const removed = state && data.jobs_delta === false && state.jobs.some(old =>
-        !data.jobs.some(job => job.id === old.id));
       state = data;
       if (data.user.role !== 'admin') return;
       if (!initialized) init();
@@ -221,17 +172,14 @@ window.TileFlowLab = (() => {
         root().open = true;
         requestAnimationFrame(() => root().scrollIntoView({ block: 'start' }));
       }
-      if (removed) {
-        path = '/jobs'; offset = 0;
-        if (selected === 'disk' && root().open) void render();
-      }
+      diskPanel?.update(data);
     },
     reset(expired = false) {
       reopenRecovery = expired && root().open && selected === 'recovery';
       clearVisuals();
       cacheSettings = {};
       window.TileFlowControl?.releasePanels();
-      revision++; state = null; selected = 'disk'; path = '/jobs'; offset = 0;
+      revision++; state = null; selected = 'disk';
       initialized = false; root().ontoggle = null; root().open = false; content().replaceChildren();
     },
   };

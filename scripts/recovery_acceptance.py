@@ -48,7 +48,8 @@ def instance(binary, web, disk, delay=0, capacity=32, tile_size=256):
 def stopped(pid):
     try:
         lines = Path(f"/proc/{pid}/status").read_text().splitlines()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
+        # The process may exit between opening and reading its procfs entry.
         return True
     return any(line.startswith("State:") and line.split()[1] in ("Z", "X") for line in lines)
 

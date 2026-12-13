@@ -115,6 +115,14 @@ nlohmann::json create_control_session(const std::string& username,
             {"capabilities", std::move(capabilities)}};
 }
 
+nlohmann::json create_recovery_watch() {
+    const auto result = internal_request("/internal/watch", Json::object());
+    if (!result.contains("token") || !result["token"].is_string() ||
+        !valid_token(result["token"].get<std::string>()) || !result.contains("expires_at"))
+        throw ControlClientError(unavailable);
+    return {{"token", result["token"]}, {"expires_at", expiry(result["expires_at"])}};
+}
+
 nlohmann::json issue_shortcut_session(const std::string& username, std::int64_t main_expires_at,
                                       const std::string& previous_token) {
     if (!fixed_account(username) || main_expires_at <= now()) throw ControlClientError(unavailable);

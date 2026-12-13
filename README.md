@@ -22,6 +22,13 @@ TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器�
 
 ![高优任务首次派发和工作进程重试的时间线](docs/evidence/dispatch-trace.png)
 
+### 现场观察服务器和磁盘
+
+- **服务器资源**。管理员在工作台顶部查看主机 CPU、内存、镜像所在分区的使用率。点击「进程详情」展开最近 30 次采样和各进程的 PID、CPU、驻留内存及正在计算的图块。主机 CPU 以所有核心为 100%，进程 CPU 以单核为 100%。第一帧及新进程需要两次采样才能计算 CPU，期间显示「—」。后端按需采集，两次采样至少相隔一秒，多标签页共享采样结果。
+- **磁盘与 inode**。管理员打开「实验台 → 磁盘与 inode」，由另一台电脑运行样例。面板会跟随任务，从原图切到最近写入的图块，完成后切到最终图片。点击原图、图块目录、最近写入或最终图片，可固定查看路径、inode、大小和前 32 个物理块号。点击「全部目录」从 `/jobs` 浏览，点击「跟随当前任务」回到实时视图。
+- **观察分配和释放**。上方是 96 个左右的磁盘区间，下方每格对应一个真实的 4 KiB 数据块。点击区间或物理块号定位，紫框标出当前 inode 展示的块。黄色为新分配，粉色为刚释放。标记保留最近一次发生变化的采样结果，只表示两次读取之间的位图差异，同一块期间释放又分配可能看不到变化。此处显示虚拟磁盘，与顶部主机分区分别统计。
+- **跨设备恢复通知**。保持两台设备登录，管理员在「恢复实验」发起强杀主服务、整盘备份或恢复。另一台设备通过独立控制服务接收操作进度。服务恢复后，免密演示模式可点「重新进入」返回原角色。重新登录后按该账户可见的任务汇总本次保留、待续算及中断图块。网络中断或短操作可能只看到结果。单个工作进程退出仍使用工作台的调度提示。仅启动 C++ 主服务时没有独立恢复通知。
+
 ### 工作台新增功能
 
 - **同步调度提示**。高优任务和进程终止各占一行。普通任务没有图块在执行时，角标显示「等待派发」。重试成功或高优任务结束后，提示保留 12 秒。其他用户只收到概要，具体任务号、图块号和 PID 仅对管理员和任务本人可见。
@@ -35,7 +42,7 @@ TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器�
 
 | 入口 | 怎样操作 | 影响范围 |
 | --- | --- | --- |
-| 磁盘与 inode | 进入 `/jobs`，点击任务目录和文件，查看 inode、文件大小、物理数据块号和位图 | 读取正在使用的课程镜像 |
+| 磁盘与 inode | 自动跟随图块写入，点选任务、文件和物理块号查看分配与释放 | 读取正在使用的课程镜像 |
 | LRU 缓存 | 选择样例，播放或逐步查看左右两组缓存 | 使用临时镜像实测，调整容量不影响主服务 |
 | 调度对比 | 点「开始对比」，或先展开「调整策略和轮数」 | 控制服务启动独立实验，完成后可回放时间线和查看实测中位数 |
 | 恢复实验 | 在「故障恢复」观察进程与图块，在「系统快照」创建、对比、恢复或删除备份 | 强杀、备份和恢复后要重新登录。删除备份不会中断服务 |
@@ -122,6 +129,7 @@ python3 scripts/tab_session_acceptance.py --evidence build/tabs.json
 python3 scripts/state_delta_acceptance.py --evidence build/delta.json
 python3 scripts/schedule_notices_acceptance.py
 python3 scripts/storage_management_acceptance.py
+python3 scripts/live_monitor_acceptance.py
 python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --evidence build/cache.json
 python3 scripts/cache_live_acceptance.py
 python3 scripts/recovery_acceptance.py --binary build/tileflow --evidence build/recovery.json

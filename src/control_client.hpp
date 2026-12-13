@@ -22,6 +22,8 @@ public:
 nlohmann::json create_control_session(const std::string& username,
                                       const nlohmann::json& summary);
 
+nlohmann::json create_recovery_watch();
+
 // Shortcut grants are independent of privileged control-session bearers.
 // Issue is only called after password verification, using the main session's
 // actual server-side expiry. Resolve never refreshes a grant.

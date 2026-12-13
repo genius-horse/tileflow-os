@@ -609,6 +609,27 @@ class HelperTest(unittest.TestCase):
         self.assertTrue(self.runtime.running)
         self.assertFalse(self.controller.marker.exists())
 
+    def test_recovery_watch_scope_and_expiry(self):
+        grant = self.controller.watch({})
+        auth = "Bearer " + grant["token"]
+        self.assertIsNone(self.controller.notice(auth)["notice"])
+        with self.assertRaises(helper.ControlError):
+            self.controller.authorize(auth)
+        with self.assertRaises(helper.ControlError):
+            self.controller.notice(auth[:-2] + "xx")
+        op = self.run_action({"action": "backup"})
+        notice = self.controller.notice(auth)["notice"]
+        self.assertEqual(set(notice), {"action", "phase", "status", "created_at", "finished_at"})
+        self.assertEqual(notice["status"], "succeeded")
+        self.run_action({"action": "delete_backup", "backup_id": op["result"]["backup_id"],
+                         "confirm": "DELETE " + op["result"]["backup_id"]})
+        self.assertEqual(self.controller.notice(auth)["notice"], notice)
+        with patch.object(helper, "now", return_value=notice["finished_at"] + 61000):
+            self.assertIsNone(self.controller.notice(auth)["notice"])
+        with patch.object(helper, "now", return_value=grant["expires_at"]):
+            with self.assertRaises(helper.ControlError):
+                self.controller.notice(auth)
+
     def test_unix_http_auth_body_limit_and_operation_wrapper(self):
         token = self.controller.mint({"username": "admin"})["token"]
         with helper.Server(self.config.socket_path, self.controller) as server:
@@ -625,6 +646,12 @@ class HelperTest(unittest.TestCase):
                         connection.close()
                 self.assertEqual(request("GET", "/api/control/state")[0], 401)
                 headers = {"Authorization": "Bearer " + token}
+                grant = request("POST", "/internal/watch", "{}")[1]
+                watch = {"Authorization": "Bearer " + grant["token"]}
+                self.assertEqual(request("GET", "/api/control/notice")[0], 401)
+                self.assertEqual(request("GET", "/api/control/notice", headers=watch), (200, {"notice": None}))
+                self.assertEqual(request("POST", "/api/control/operations", "{}", watch)[0], 401)
+                self.assertEqual(request("GET", "/api/control/state", headers=watch)[0], 401)
                 self.assertEqual(request("GET", "/api/control/state", headers=headers)[0], 200)
                 too_large = {**headers, "Content-Length": str(helper.MAX_BODY + 1)}
                 self.assertEqual(request("POST", "/api/control/operations", headers=too_large)[0], 413)

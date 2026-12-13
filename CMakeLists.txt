@@ -13,7 +13,7 @@ target_link_libraries(tileflow_core PUBLIC ${OpenCV_LIBS} Threads::Threads)
 target_compile_features(tileflow_core PUBLIC cxx_std_17)
 target_compile_options(tileflow_core PRIVATE -Wall -Wextra -Wpedantic)
 
-add_executable(tileflow src/main.cpp src/service.cpp src/storage_cli.cpp src/seams.cpp src/control_client.cpp)
+add_executable(tileflow src/main.cpp src/service.cpp src/resources.cpp src/storage_cli.cpp src/seams.cpp src/control_client.cpp)
 target_include_directories(tileflow SYSTEM PRIVATE third_party)
 target_link_libraries(tileflow PRIVATE tileflow_core)
 target_compile_options(tileflow PRIVATE -Wall -Wextra -Wpedantic)

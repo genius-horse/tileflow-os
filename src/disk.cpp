@@ -1225,7 +1225,7 @@ DiskCacheSnapshot Disk::cacheSnapshot(bool with_history) const {
     return result;
 }
 
-DiskInspection Disk::inspect(const std::string& path, std::size_t offset) const {
+DiskInspection Disk::inspect(const std::string& path, std::size_t offset, bool bitmap) const {
     auto& disk = *impl_;
     std::lock_guard lock(disk.mutex);
     disk.usable();
@@ -1237,6 +1237,7 @@ DiskInspection Disk::inspect(const std::string& path, std::size_t offset) const 
         return {std::move(name), number, obj.kind == InodeKind::directory, obj.size};
     };
     DiskInspection info{};
+    if (bitmap) info.bitmap = disk.bitmap;
     info.target = describe(id, path);
     info.block_size = sb.bytes_per_block;
     info.blocks = sb.block_count;
