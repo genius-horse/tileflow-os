@@ -1225,7 +1225,7 @@ DiskCacheSnapshot Disk::cacheSnapshot(bool with_history) const {
     return result;
 }
 
-DiskInspection Disk::inspect(const std::string& path, std::size_t offset, bool bitmap) const {
+DiskInspection Disk::inspect(const std::string& path, std::size_t offset, bool bitmap, bool all_pointers) const {
     auto& disk = *impl_;
     std::lock_guard lock(disk.mutex);
     disk.usable();
@@ -1245,8 +1245,26 @@ DiskInspection Disk::inspect(const std::string& path, std::size_t offset, bool b
     info.bitmap_start = sb.bitmap_start;
     info.data_start = sb.data_start;
     info.file_blocks = roundUp(disk.checkedSize(inode), block_size);
-    for (std::size_t i = 0; i < std::min<std::uint64_t>(info.file_blocks, 32); ++i)
-        info.pointers.push_back(disk.dataBlock(inode, i));
+    // Read each indirect table once, under the same lock as the bitmap. Preserve
+    // logical file order even when its physical blocks are scattered.
+    const std::size_t limit = all_pointers ? info.file_blocks : std::min<std::uint64_t>(info.file_blocks, 32);
+    info.pointers.reserve(limit);
+    auto append = [&](const auto& table) {
+        const auto n = std::min(limit - info.pointers.size(), table.size());
+        info.pointers.insert(info.pointers.end(), table.begin(), table.begin() + n);
+    };
+    auto read_table = [&](Id id) {
+        info.index_blocks.push_back(id);
+        return disk.readBlock(id);
+    };
+    append(inode.direct);
+    if (info.pointers.size() < limit) append(read_table(inode.single));
+    if (info.pointers.size() < limit) {
+        for (const Id table : read_table(inode.doubly)) {
+            if (info.pointers.size() == limit) break;
+            append(read_table(table));
+        }
+    }
     const Id bucket_size = static_cast<Id>(roundUp(sb.block_count - sb.data_start, 96));
     for (Id begin = sb.data_start; begin < sb.block_count;) {
         const Id count = std::min(bucket_size, sb.block_count - begin);

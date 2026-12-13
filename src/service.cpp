@@ -676,11 +676,11 @@ public:
                 {"heatmap_png_base64", std::move(result.heatmap_png_base64)}};
     }
 
-    Json inspect(const Account& user, const std::string& path, std::size_t offset, bool bitmap) {
+    Json inspect(const Account& user, const std::string& path, std::size_t offset, bool bitmap, bool all_pointers) {
         if (user.role != "admin") throw HttpError(403, "需要管理员权限");
         DiskInspection view;
         try {
-            view = disk_.inspect(path, offset, bitmap);
+            view = disk_.inspect(path, offset, bitmap, all_pointers);
         } catch (const std::system_error& e) {
             if (e.code().value() == ENOENT || e.code().value() == ENOTDIR)
                 throw HttpError(404, "镜像内未找到此路径");
@@ -700,6 +700,7 @@ public:
                 {"data_start", view.data_start}, {"file_blocks", view.file_blocks},
                 {"pointers", view.pointers}, {"occupancy", std::move(buckets)},
                 {"entry_count", view.entry_count}, {"children", std::move(children)}};
+        if (all_pointers) data["index_blocks"] = view.index_blocks;
         if (bitmap) data["bitmap"] = base64(view.bitmap);
         return data;
     }
@@ -1493,7 +1494,8 @@ int serve(const Config& options) {
         const auto page = request.has_param("offset") ? request.get_param_value("offset") : "0";
         if (page.empty() || page.size() > 9 || page.find_first_not_of("0123456789") != std::string::npos)
             throw HttpError(400, "目录偏移无效");
-        reply(response, scheduler.inspect(account, path, std::stoul(page), request.get_param_value("bitmap") == "1"));
+        reply(response, scheduler.inspect(account, path, std::stoul(page), request.get_param_value("bitmap") == "1",
+                                          request.get_param_value("pointers") == "all"));
     }));
     http.Post(R"(/api/storage/reread/(\d+)/(\d+))", endpoint([&](const auto& request, auto& response) {
         const auto user = scheduler.identify(request);

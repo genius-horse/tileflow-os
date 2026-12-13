@@ -91,6 +91,21 @@ void persistenceAndRecycling() {
         disk.mkdir("/job/tiles");
         disk.mkdir("/job/tiles");
         disk.put("/job/raw", large);
+        const auto mapped = disk.inspect("/job/raw", 0, true, true);
+        const auto preview = disk.inspect("/job/raw");
+        require(preview.pointers.size() == 32 && mapped.pointers.size() == 16385 &&
+                std::equal(preview.pointers.begin(), preview.pointers.end(), mapped.pointers.begin()),
+                "incomplete full mapping or changed preview");
+        require(mapped.index_blocks.size() == 17 &&
+                mapped.pointers.size() + mapped.index_blocks.size() == disk.treeBlocks("/job/raw"),
+                "incorrect single or double indirect allocation count");
+        auto ids = mapped.pointers;
+        ids.insert(ids.end(), mapped.index_blocks.begin(), mapped.index_blocks.end());
+        std::sort(ids.begin(), ids.end());
+        require(std::adjacent_find(ids.begin(), ids.end()) == ids.end(), "repeated physical address");
+        for (const auto id : ids)
+            require(id >= mapped.data_start && id < mapped.blocks &&
+                    (mapped.bitmap.at(id / 8) & (1U << (id % 8))), "mapped block not allocated");
         disk.put("/job/tiles/" + longest, {1, 0, 255});
         for (int i = 0; i < 384; ++i) {
             auto name = "tile-" + std::to_string(i);

@@ -11,14 +11,16 @@ from recovery_acceptance import instance
 
 
 def inspect(admin, path="/jobs"):
-    view = json.loads(admin.call("/api/storage/inspect?bitmap=1&path=" + path))
+    view = json.loads(admin.call("/api/storage/inspect?bitmap=1&pointers=all&path=" + path))
     bits = base64.b64decode(view["bitmap"], validate=True)
     assert len(bits) == (view["blocks"] + 7) // 8
     def allocated(i):
         return bool(bits[i // 8] & (1 << (i % 8)))
     for start, length, used in view["occupancy"]:
         assert sum(allocated(i) for i in range(start, start + length)) == used
-    assert all(allocated(i) for i in view["pointers"])
+    ids = view["pointers"] + view["index_blocks"]
+    assert len(view["pointers"]) == view["file_blocks"]
+    assert len(ids) == len(set(ids)) and all(allocated(i) for i in ids)
     return bits, view
 
 
@@ -50,10 +52,16 @@ def main():
         assert all(p["cpu"] >= 0 and p["rss"] > 0 for p in stats["processes"])
         bits, view = inspect(admin, f"/jobs/{job}/tiles/0.png")
         assert bits != initial and view["pointers"]
+        path = f"/jobs/{job}/final.png"
+        _, result = inspect(admin, path)
+        assert result["file_blocks"] > 32 and len(result["index_blocks"]) == 1
+        short = json.loads(admin.call("/api/storage/inspect?path=" + path))
+        assert short["pointers"] == result["pointers"][:32]
+        alice.call("/api/storage/inspect?pointers=all&path=" + path, status=403)
         admin.call("/api/jobs/delete", method="POST", headers={"Content-Type": "application/json"},
                    body=json.dumps({"epoch": first["state_epoch"], "ids": [job]}).encode())
         after, _ = inspect(admin)
-        for i in view["pointers"]:
+        for i in view["pointers"] + result["pointers"] + result["index_blocks"]:
             assert not after[i // 8] & (1 << (i % 8))
         print("PASS: host and process statistics, role checks, inode and bitmap allocation/release")
 
