@@ -19,14 +19,35 @@ window.TileFlowDisk = (() => {
 
   function mount({request, button, el, controls, note}) {
     const element = el('section', undefined, 'lab-section disk-live');
-    const select = el('select'), mode = el('span', '', 'dl-mode'), task = el('strong');
+    const task = el('h3'), progressLabel = el('span'), progress = el('progress');
+    progress.setAttribute('aria-label', '图块写入进度');
+    const select = el('select');
     select.setAttribute('aria-label', '选择磁盘任务');
-    const follow = button('跟随当前任务', () => { pinned = null; manual = fixed = false; directory.open = false; update(state, true); });
+    const follow = button('回到实时', () => {
+      pinned = null; manual = fixed = false; directory.open = false; update(state, true);
+    });
+    const head = controls(task, progressLabel, follow);
+    head.classList.add('dl-head');
+    const relation = el('div', undefined, 'dl-relation');
+    function step(title, hint) {
+      const group = el('div'), value = el('strong'), detail = el('small', hint);
+      group.append(el('span', title), value, detail);
+      relation.append(group);
+      return {value, detail};
+    }
+    const fileStep = step('文件'), inodeStep = step('索引节点', '记录文件存放的位置');
+    const blocksStep = step('数据块');
+    const sample = el('div', undefined, 'dl-sample');
+    const more = el('details', undefined, 'dl-more');
+    const change = el('span', '', 'dl-change');
+    const toggle = el('summary');
+    toggle.append(el('span', '查看文件目录和磁盘位图'), change);
     const browse = button('全部目录', () => navigate('/jobs'));
-    const head = controls(el('h3', '图像写入磁盘'), mode, select, follow, browse);
-    const flow = el('div', undefined, 'dl-flow');
-    const pathText = el('code'), inode = el('strong'), amount = el('span');
-    const pathLine = controls(pathText, el('span','→'), inode, el('span','→'), amount);
+    const flow = controls();
+    const toolbar = controls(select, flow, browse);
+    toolbar.classList.add('dl-toolbar');
+    const pathText = el('code'), amount = el('span');
+    const pathLine = controls(pathText, amount);
     pathLine.classList.add('dl-path');
     const pointers = el('div', undefined, 'dl-pointers');
     const up = button('上一级', () => navigate(path.replace(/\/[^/]+$/, '') || '/'));
@@ -34,8 +55,8 @@ window.TileFlowDisk = (() => {
     const directory = el('details', undefined, 'dl-directory');
     const summary = el('summary');
     directory.append(summary, controls(up, button('刷新', () => load(true))), entries, pages);
-    const capacity = el('span'), change = el('strong'), clock = el('span');
-    const stats = controls(el('h3', '数据块位图'), capacity, change, clock);
+    const capacity = el('span');
+    const stats = controls(el('h3', '数据块位图'), capacity);
     stats.classList.add('dl-stats');
     const overview = el('div', undefined, 'lab-blockmap');
     const map = el('div', undefined, 'dl-map'), range = el('span'), focus = el('span');
@@ -51,10 +72,14 @@ window.TileFlowDisk = (() => {
     const error = note(''), retry = button('重新读取', () => load(true));
     error.setAttribute('role','status'); retry.hidden = true;
     const panel = el('div');
-    panel.append(pathLine, pointers, directory, stats, overview, note('上方每格代表一段磁盘，颜色越亮占用越多。点选区间或块号可查看下方单个物理块。'),
-      nav, map, legend, layout);
+    more.append(toggle, toolbar, pathLine, directory, pointers, stats, overview,
+      note('每格代表一段磁盘。点击区间或块号，在下方查看每个物理块。'), nav, map, legend, layout);
+    panel.append(relation, sample, more);
     panel.hidden = true;
-    element.append(head, task, flow, error, retry, panel);
+    element.append(head, progress, error, retry, panel);
+    more.ontoggle = () => {
+      if (more.open && view) { renderDetails(); paint(); }
+    };
 
     let state, job, pinned = null, manual = false, path = '', offset = 0, disposed = false;
     let inflight, queued, key, lastRead = 0, pageKey, jobsKey, flowKey, epoch;
@@ -63,13 +88,14 @@ window.TileFlowDisk = (() => {
       const id = Number(target.split('/')[2]);
       manual = true; pinned = id || job?.id || null;
       path = target; offset = page; fixed = false;
-      directory.open = true; update(state, true);
+      directory.open = target === '/' || target === '/jobs' || /^\/jobs\/\d+(\/tiles)?$/.test(target);
+      update(state, true);
     }
     function zoom(block) {
       fixed = true; start = Math.max(view.data_start, Math.min(view.blocks - 1, block)); paint();
     }
     select.onchange = () => {
-      pinned = Number(select.value); manual = false; fixed = false;
+      pinned = Number(select.value) || null; manual = false; fixed = false;
       directory.open = false; update(state, true);
     };
     function update(snapshot, force = false) {
@@ -83,7 +109,8 @@ window.TileFlowDisk = (() => {
       const listKey = jobs.map(j => j.id).join(',');
       if (listKey !== jobsKey) {
         jobsKey = listKey;
-        select.replaceChildren(...jobs.map(j => new Option('#' + j.id + ' · ' + j.name, j.id)));
+        select.replaceChildren(new Option('自动跟随任务', ''),
+          ...jobs.map(j => new Option('#' + j.id + ' · ' + j.name, j.id)));
         select.hidden = !jobs.length;
       }
       if (pinned && !jobs.some(j => j.id === pinned)) {
@@ -91,18 +118,26 @@ window.TileFlowDisk = (() => {
       }
       const live = livePreviewJob(state);
       job = jobs.find(j => j.id === pinned) || live || jobs[0];
-      if (job) select.value = String(job.id);
+      select.value = pinned ? String(pinned) : '';
       const done = job?.tiles.filter(t => t.status === 'done') || [];
       const latest = done.reduce((a, t) => !a || (t.attempts.at(-1)?.end || 0) >= (a.attempts.at(-1)?.end || 0) ? t : a, null);
       const root = job ? '/jobs/' + job.id : '/jobs';
       const file = latest ? '/tiles/' + latest.id + '.png' : '/source';
       if (!manual) { path = job ? root + (job.status === 'done' ? '/final.png' : file) : root; offset = 0; }
-      mode.textContent = manual ? '浏览中' : pinned ? '已选任务' : live ? '实时跟随' : '等待新任务';
-      follow.disabled = !manual && !pinned;
+      follow.hidden = !manual && !pinned;
+      const showTask = job && (path.startsWith(root + '/') || path === root);
+      progress.hidden = progressLabel.hidden = !showTask;
+      if (showTask) {
+        progress.max = job.total;
+        progress.value = job.done;
+        const status = job.status === 'failed' ? '处理失败' : job.status === 'done' ? '已完成' : '已写入';
+        progressLabel.textContent = status + '　' + job.done + ' / ' + job.total + ' 个图块';
+      }
       const signature = [path, root, job?.done, job?.status, file].join('|');
       if (flowKey !== signature) {
         flowKey = signature;
-        task.textContent = job ? '#' + job.id + ' · ' + job.owner + ' · ' + job.name : '运行样例后可观察图块写入。';
+        task.textContent = showTask ? '#' + job.id + '　' + job.name + ' · ' + job.owner
+          : jobs.length ? '文件目录' : '运行样例后，可以在这里观察图片如何写入磁盘。';
         flow.hidden = !job;
         flow.replaceChildren();
         if (job) {
@@ -112,7 +147,7 @@ window.TileFlowDisk = (() => {
             ['最终图片', '/final.png', job.status === 'done' ? 'final.png' : job.status === 'failed' ? '生成失败' : '等待合成', job.status !== 'done']
           ]) {
             const b = button(label, () => navigate(root + suffix));
-            b.append(el('small', hint)); b.disabled = !!disabled;
+            b.title = hint; b.disabled = !!disabled;
             b.setAttribute('aria-pressed', String(!disabled && path === root + suffix));
             flow.append(b);
           }
@@ -153,7 +188,8 @@ window.TileFlowDisk = (() => {
         }
         bytes = raw; view = data; key = version;
         error.hidden = retry.hidden = true; panel.hidden = false;
-        renderFile(); paint();
+        renderFile();
+        if (more.open) { renderDetails(); paint(); }
       } catch (e) {
         if (disposed || target !== path) return;
         if (e.status === 404 && path !== '/jobs') {
@@ -169,8 +205,39 @@ window.TileFlowDisk = (() => {
     }
     function renderFile() {
       const t = view.target;
-      pathText.textContent = path; inode.textContent = 'inode ' + t.inode;
-      amount.textContent = fmt(t.bytes) + ' 字节 · ' + fmt(view.file_blocks) + ' 块';
+      const name = t.name.split('/').pop() || '/';
+      const size = t.bytes >= 1048576 ? (t.bytes / 1048576).toFixed(2) + ' MiB'
+        : t.bytes >= 1024 ? (t.bytes / 1024).toFixed(1) + ' KiB' : fmt(t.bytes) + ' 字节';
+      fileStep.value.textContent = t.directory ? (name === 'tiles' ? '图块目录' : '目录 ' + name)
+        : name === 'source' ? '原图' : name === 'final.png' ? '最终图片'
+        : t.name.includes('/tiles/') ? '图块 ' + name.replace(/\.png$/, '') : name;
+      fileStep.detail.textContent = name + ' · ' + size;
+      fileStep.value.title = t.name;
+      inodeStep.value.textContent = 'inode ' + t.inode;
+      blocksStep.value.textContent = fmt(view.file_blocks) + ' 个';
+      blocksStep.detail.textContent = '每块 ' + view.block_size / 1024 + ' KiB';
+      const shown = view.pointers.slice(0, 8);
+      sample.replaceChildren(el('span', shown.length ? '物理块号' : '尚未分配数据块'));
+      for (const id of shown) {
+        const b = button(id, () => {
+          more.open = true;
+          zoom(id); nav.scrollIntoView({block: 'center'});
+        });
+        b.title = '在位图中定位物理块 ' + id;
+        if (changed.allocated.has(id)) b.classList.add('dl-recent');
+        sample.append(b);
+      }
+      if (view.file_blocks > shown.length) sample.append(el('span', '… 共 ' + fmt(view.file_blocks) + ' 块'));
+      const {allocated, freed} = changed;
+      change.textContent = allocated.size || freed.size
+        ? '全盘最近变化 · ' + [allocated.size && '新分配 ' + fmt(allocated.size) + ' 块',
+          freed.size && '释放 ' + fmt(freed.size) + ' 块'].filter(Boolean).join('，') : '';
+      change.title = lastChange ? new Date(lastChange).toLocaleTimeString('zh-CN', {hour12:false}) : '';
+    }
+    function renderDetails() {
+      const t = view.target;
+      pathText.textContent = t.name;
+      amount.textContent = fmt(t.bytes) + ' 字节';
       pointers.replaceChildren(el('span', view.file_blocks > 32 ? '前 32 个物理块' : '物理块号'));
       for (const id of view.pointers) pointers.append(button(id, () => zoom(id)));
       if (!view.pointers.length) pointers.append(el('span','尚未分配'));
@@ -197,8 +264,7 @@ window.TileFlowDisk = (() => {
       const {allocated, freed} = changed;
       const selected = new Set(view.pointers);
       if (!fixed) {
-        const target = (manual ? view.pointers[0] : view.pointers.find(id => allocated.has(id))) ??
-          lastBlock ?? view.pointers[0] ?? view.data_start;
+        const target = view.pointers.find(id => allocated.has(id)) ?? view.pointers[0] ?? lastBlock ?? view.data_start;
         start = Math.max(view.data_start, target - 8);
       }
       const end = Math.min(start + 128, view.blocks);
@@ -208,8 +274,6 @@ window.TileFlowDisk = (() => {
       focus.textContent = '';
       const used = view.occupancy.reduce((sum, b) => sum + b[2], 0);
       capacity.textContent = fmt(used) + ' / ' + fmt(view.blocks - view.data_start) + ' 块 · 每块 ' + view.block_size / 1024 + ' KiB';
-      change.textContent = allocated.size || freed.size ? '上次变化　分配 +' + fmt(allocated.size) + '　释放 −' + fmt(freed.size) : '等待分配变化';
-      clock.textContent = allocated.size || freed.size ? new Date(lastChange).toLocaleTimeString('zh-CN',{hour12:false}) : '';
       overview.replaceChildren(...view.occupancy.map(([first,count,taken]) => {
         const b = button('', () => zoom(first), 'lab-bucket');
         b.title = '块 ' + first + '–' + (first + count - 1) + '，已用 ' + taken + ' / ' + count;

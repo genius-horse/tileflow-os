@@ -44,22 +44,40 @@
 .disk-live {grid-column:1/-1; font-size:14px}
 .disk-live h3 {margin:0}
 .disk-live select {max-width:min(100%,330px); padding:6px 10px; background:var(--raised); border:1px solid var(--border); border-radius:8px; color:var(--text)}
-.dl-mode {margin-right:auto; color:var(--green)}
-.disk-live>strong {display:block; margin:14px 0 8px; overflow-wrap:anywhere}
-.disk-live summary {cursor:pointer; color:var(--muted); margin:9px 0}
-.dl-flow {display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px}
-.dl-flow button {text-align:left; padding:10px 14px; font-weight:600}
-.dl-flow button[aria-pressed=true] {background:#352c50}
-.dl-flow small {display:block; font:13px var(--mono); color:var(--muted); margin-top:6px}
+.dl-head h3 {margin-right:auto; overflow-wrap:anywhere}
+.dl-head span {color:var(--green);font-variant-numeric:tabular-nums}
+.disk-live>progress {display:block;width:100%;height:5px;margin:12px 0 0;accent-color:var(--green)}
+.dl-relation {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:36px;margin:18px 0 14px}
+.dl-relation>div {
+  position:relative;display:grid;align-content:center;gap:4px;background:var(--raised);
+  padding:14px 18px;border-radius:12px;overflow-wrap:anywhere;
+}
+.dl-relation>div+div::before {content:'→';position:absolute;left:-36px;width:36px;text-align:center;top:50%;transform:translateY(-50%);font-size:21px;color:var(--muted)}
+.dl-relation>div:nth-child(2) {background:#302842;color:var(--accent)}
+.dl-relation strong {font-size:21px;line-height:1.35}
+.dl-relation>div:nth-child(2) strong {font-family:var(--mono)}
+.dl-relation>div:last-child strong {color:var(--green)}
+.dl-relation small,.dl-relation span {font-size:13px;color:var(--muted)}
+.dl-sample {display:flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--muted);font-size:13px}
+.dl-sample button {font:14px var(--mono);padding:5px 9px;border-color:#2d514d;background:#1b3032;color:var(--green)}
+.dl-sample button.dl-recent {background:#362c21;color:var(--amber);border-color:#725b39}
+.dl-sample button:hover {border-color:var(--text)}
+.disk-live summary {cursor:pointer;color:var(--muted);margin:9px 0}
+.dl-more {margin-top:16px;border-top:1px solid var(--border)}
+.dl-more>summary {display:flex;flex-wrap:wrap;align-items:center;gap:6px;color:var(--accent);margin:0;padding:12px 0 0}
+.dl-more>summary::-webkit-details-marker {display:none}
+.dl-more>summary::before {content:'▸'}
+.dl-more[open]>summary::before {content:'▾'}
+.dl-change {margin-left:auto;color:var(--muted);font-size:13px}
+.dl-toolbar {margin-top:14px}
+.dl-toolbar select {margin-right:auto}
 .dl-path {margin:14px 0 6px; color:var(--muted)}
 .dl-path code {color:var(--text); overflow-wrap:anywhere}
-.dl-path strong {color:var(--accent)}
 .dl-pointers {display:flex; flex-wrap:wrap; align-items:center; gap:5px; font-size:13px; color:var(--muted)}
 .dl-pointers button {padding:2px 5px; font:13px var(--mono)}
 .dl-directory .lab-entries {margin-top:8px}
 .dl-stats {padding:15px 0 10px; margin-top:12px; border-top:1px solid var(--border); color:var(--muted)}
 .dl-stats h3 {color:var(--text)}
-.dl-stats strong {margin-left:auto; color:var(--amber); font-weight:500}
 .dl-map {display:grid; grid-template-columns:repeat(32,minmax(0,1fr)); gap:4px; margin:12px 0}
 .dl-cell,.dl-key::before {background:var(--fill); border:1px solid var(--border); border-radius:4px; padding:0; height:18px; min-width:0}
 .dl-key {display:flex; align-items:center; gap:5px; color:var(--muted); margin-right:9px; font-size:13px}
@@ -77,8 +95,20 @@
   .resource-gauges>span {flex-wrap:wrap;font-size:12px;gap:4px}
   .resource-gauges progress {flex-basis:100%}
   .dl-map {grid-template-columns:repeat(16,minmax(0,1fr))}
-  .dl-flow {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .dl-stats strong {margin-left:0}
+  .dl-relation {gap:24px}
+  .dl-relation>div {padding:12px}
+  .dl-relation>div+div::before {width:24px;left:-24px;font-size:16px}
   #recovery-notice {flex-wrap:wrap; gap:6px}
   #recovery-notice div {flex-basis:100%}
+}
+@media(max-width:600px) {
+  .dl-relation {grid-template-columns:1fr;gap:18px}
+  .dl-relation>div {display:grid;grid-template-columns:64px minmax(0,1fr);gap:2px 10px;padding:9px 12px}
+  .dl-relation>div+div::before {content:'↓';width:24px;left:30px;top:-9px}
+  .dl-relation strong {font-size:17px}
+  .dl-relation span {grid-row:span 2;align-self:center}
+  .dl-relation small {grid-column:2}
+  .dl-change {width:100%}
+  .dl-head h3 {width:100%;font-size:15px}
+  .dl-head span {margin-right:auto}
 }
