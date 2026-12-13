@@ -42,7 +42,7 @@ TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器�
 
 ## 管理员实验台
 
-展开「实验台」，选择下面五个入口。云端已安装独立控制服务。仅启动 C++ 程序也能完成图片处理、切换策略、终止单个工作进程、检查磁盘、对比 LRU 容量和运行死锁实验。
+展开「实验台」，可选下面六个入口。云端已安装独立控制服务。仅启动 C++ 程序也能完成图片处理、切换策略、终止单个工作进程、检查磁盘、对比 LRU 容量、运行死锁实验和生产者与消费者实验。
 
 | 入口 | 怎样操作 | 影响范围 |
 | --- | --- | --- |
@@ -51,6 +51,21 @@ TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器�
 | 调度对比 | 点「开始对比」，或先展开「调整策略和轮数」 | 控制服务启动独立实验，完成后可回放时间线和查看实测中位数 |
 | 死锁检测与自动解除 | 选场景并点「开始实验」，对比死锁检测后的回退与银行家算法的事先检查 | 管理员共享同一轮服务器线程实验，资源与图片处理隔离 |
 | 恢复实验 | 在「故障恢复」观察进程与图块，在「系统快照」创建、对比、恢复或删除备份 | 强杀、备份和恢复后要重新登录。删除备份不会中断服务 |
+| 生产者与消费者 | 选择生产更快、消费更快或两组并发，观察 5 格循环缓冲区的读写和等待 | 管理员共享一轮实验，独立线程处理编号产品 |
+
+### 生产者与消费者
+
+管理员打开「实验台 → 生产者与消费者」，选好场景后点「开始实验」。另一台设备用管理员账号打开同一标签即可同步观看。P 是生产者，C 是消费者，TID 是服务器上的 Linux 线程编号。
+
+| 场景 | 演示方法 |
+| --- | --- |
+| 生产更快 | 点「查看等待」观察 5 格占满，P1 等待空位。点「查看唤醒」看到 C1 取出 #01，再点「下一步」看到 #06 写回第 1 格，此时应从第 2 格取出 #02。 |
+| 消费更快 | 空队列使 C1 等待。P1 放入 #01 后唤醒 C1，观察虚线恢复为实线。 |
+| 两组并发 | P1、P2 各放入 6 件，C1、C2 各取出 6 件。对照「取出顺序」核对 #01 至 #12 是否按序取出。 |
+
+紫色箭头表示放入，绿色箭头表示取出，黄色虚线表示等待。格子下方标记下一次可读、可写的位置。拖动滑块或用「上一步」「下一步」回看，点「跟随最新」继续同步。回看只影响当前页面，服务器会继续运行。只保留最近一轮记录，主服务重启后清空。
+
+服务器用互斥锁保护队列和读写位置，缓冲区满时生产者在 `not_full` 条件变量上等待，空时消费者在 `not_empty` 上等待。等待时释放互斥锁，唤醒后重新加锁并检查条件。实验使用独立内存中的编号产品，延时只控制演示节奏，不会向图片队列提交作业。
 
 ### 死锁检测与自动解除
 
@@ -160,6 +175,7 @@ python3 scripts/schedule_notices_acceptance.py
 python3 scripts/storage_management_acceptance.py
 python3 scripts/live_monitor_acceptance.py
 python3 scripts/deadlock_acceptance.py
+python3 scripts/producer_consumer_acceptance.py
 python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --evidence build/cache.json
 python3 scripts/cache_live_acceptance.py
 python3 scripts/recovery_acceptance.py --binary build/tileflow --evidence build/recovery.json
@@ -184,6 +200,7 @@ python3 scripts/acceptance.py --binary build/tileflow --benchmark \
 | [文件系统](src/disk.cpp) | 使用 4096 字节块、超级块、inode 表、位图、目录项和直接及间接索引。每个作业在 `/jobs/ID` 下保存原图、`meta.json`、图块和 `final.png` |
 | [工作台](web/app.js)、[会话](web/session.js) 与 [时间线](web/trace.js) | 首次拉取完整快照，之后获取变化和执行中的任务。前台活跃时约 400 ms 更新一次，后台间隔约 2.5 秒。JPEG 预览按需加载，下载和逐像素校验使用无损 PNG |
 | [LRU 容量对比](web/cache-lab.js) 与 [命令行实验](src/storage_cli.cpp) | 记录每次真实读取前后的块顺序、命中和淘汰。工作台回放测量结果。主服务可通过 `--cache-blocks` 设置缓存格数，默认 64 格 |
+| [生产者与消费者](src/producer_consumer.cpp) 与 [循环缓冲区可视化](web/producer-consumer.js) | 管理员通过 `POST /api/producer-consumer` 启动场景，`GET /api/producer-consumer` 读取缓冲区、线程状态和每一步操作记录。 |
 | [死锁检测](src/deadlock.cpp) 与 [实验界面](web/deadlock.js) | 管理员通过 `POST /api/deadlock` 启动场景，`GET /api/deadlock` 读取同一轮资源图、试分配结果和事件快照。 |
 | [现场实验](web/control.js) 与 [控制服务](control/helper.py) | 独立执行调度对比、主进程故障注入、整盘备份和恢复，主服务短暂断开时仍可报告进度 |
 
