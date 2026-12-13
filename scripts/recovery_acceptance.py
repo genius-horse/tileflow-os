@@ -98,6 +98,9 @@ def kill_and_resume(binary, web, disk):
         missing = {t["id"] for t in before["tiles"]} - retained
         interrupted = {t["id"] for t in before["tiles"] if t["status"] == "running"}
         counts = job["recovery"]
+        check(counts["tile_map"] == "".join("R" if i in retained else "I" if i in interrupted else "W"
+                                              for i in range(job["total"])) and counts["pid"] == proc.pid,
+              "Visual boundary must match actual pre-crash commits and interruptions")
         check((counts["retained_tiles"], counts["missing_tiles"], counts["interrupted_attempts"]) ==
               (len(retained), len(missing), len(interrupted)), "Restore counts did not match pre-kill state")
         for kind in ("dispatch", "commit"):

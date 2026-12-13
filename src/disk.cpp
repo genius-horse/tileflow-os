@@ -228,7 +228,7 @@ struct Disk::Impl {
         Entries entries;
     };
 
-    Impl(const std::string& path, std::size_t capacity, std::size_t cache_blocks, bool existing = false);
+    Impl(const std::string& path, std::size_t capacity, std::size_t cache_blocks, bool existing = false, int snapshot_fd = -1);
     ~Impl() { ::close(fd); }
 
     void readExact(void* buffer, std::size_t size, std::uint64_t offset) const;
@@ -279,10 +279,10 @@ struct Disk::Impl {
     std::vector<Id> descendants(std::vector<Id> ids) const;
 };
 
-Disk::Impl::Impl(const std::string& path, std::size_t capacity, std::size_t cache_blocks, bool existing)
-    : fd(::open(imageName(path).c_str(), O_RDWR | (existing ? 0 : O_CREAT) | O_CLOEXEC, 0600)),
+Disk::Impl::Impl(const std::string& path, std::size_t capacity, std::size_t cache_blocks, bool existing, int snapshot_fd)
+    : fd(snapshot_fd >= 0 ? ::fcntl(snapshot_fd, F_DUPFD_CLOEXEC, 3) : ::open(imageName(path).c_str(), O_RDWR | (existing ? 0 : O_CREAT) | O_CLOEXEC, 0600)),
       cache_capacity(cache_blocks) {
-    if (fd < 0 && existing && (errno == EACCES || errno == EROFS))
+    if (fd < 0 && snapshot_fd < 0 && existing && (errno == EACCES || errno == EROFS))
         fd = ::open(path.c_str(), O_RDONLY | O_CLOEXEC);
     if (fd < 0) {
         fail(errno, "open disk image " + path);
@@ -299,6 +299,13 @@ Disk::Impl::Impl(const std::string& path, std::size_t capacity, std::size_t cach
         }
         if (identity.st_nlink != 1)
             fail(EMLINK, "journaled disk requires a single image pathname");
+        if (snapshot_fd >= 0) {
+            // Never format, replay a journal or open the live image on this path.
+            if ((::fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY || identity.st_size <= 0)
+                fail(EINVAL, "expected a nonempty read-only backup");
+            load(static_cast<std::uint64_t>(identity.st_size));
+            return;
+        }
         journal = imageName(std::filesystem::canonical(path).string()) + std::string(journal_suffix);
         recover();
         if (identity.st_size == 0) {
@@ -889,6 +896,13 @@ struct Disk::Impl::Transaction {
 
 Disk::Disk(const std::string& path, std::size_t capacity_bytes, std::size_t cache_blocks)
     : impl_(std::make_unique<Impl>(path, capacity_bytes, cache_blocks)) {}
+
+Disk::Disk(int fd) : impl_(std::make_unique<Impl>("", 0, 0, true, fd)) {}
+
+std::unique_ptr<const Disk> Disk::snapshot(int fd) {
+    if (fd < 0) fail(EINVAL, "missing snapshot descriptor");
+    return std::unique_ptr<const Disk>(new Disk(fd));
+}
 
 Disk::~Disk() = default;
 

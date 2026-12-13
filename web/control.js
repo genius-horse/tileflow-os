@@ -19,6 +19,8 @@ window.TileFlowControl = (() => {
   const benchmarkDetails = new Map();
   const detailRequests = new Map();
   const detailErrors = new Map();
+  let main = null;
+  const recoverySettings = { mode: 'crash' };
   let panelGeneration = 0;
   const benchmarkSettings = { repeats: 1, policies: ['priority', 'fifo', 'sjf', 'srtf', 'rr', 'mlfq'] };
 
@@ -53,13 +55,13 @@ window.TileFlowControl = (() => {
     }
   } catch { /* Ignore an expired or malformed local session. */ }
 
-  async function json(path, options = {}, bearer = '') {
+  async function json(path, options = {}, bearer = '', timeoutMs = 8000) {
     const controller = new AbortController();
     const externalSignal = options.signal;
     const aborted = () => controller.abort();
     if (externalSignal?.aborted) controller.abort();
     else externalSignal?.addEventListener('abort', aborted, { once: true });
-    const timeout = setTimeout(() => controller.abort(), 8000);
+    const timeout = setTimeout(() => controller.abort(), timeoutMs);
     try {
       const response = await window.TileFlowSession.fetch(path, {
         cache: 'no-store', ...options, signal: controller.signal,
@@ -115,13 +117,10 @@ window.TileFlowControl = (() => {
   function shouldPoll() {
     return !explicitLogout && ((administrator && panels.size > 0) || (pendingWork() && token));
   }
-  function schedule(delay = pendingWork() ? 900 : 4000) {
+  function schedule(delay = pendingWork() ? (data.active_operation?.action === 'crash' ? 300 : 900) : 4000) {
     clearTimeout(timer);
     timer = null;
     if (shouldPoll()) timer = setTimeout(refresh, delay);
-  }
-  function current() {
-    return data.active_operation || lastOperation || data.recent_operations[0] || null;
   }
   function displayOperation(operation) {
     if (!operation) return null;
@@ -233,9 +232,10 @@ window.TileFlowControl = (() => {
   bannerHead.append(bannerTitle, bannerClose);
   const bannerMessage = el('p'); bannerMessage.setAttribute('role', 'status');
   const bannerLogin = note('');
+  const bannerSteps = el('div', undefined, 'rv-steps');
   const bannerDetails = el('details'); bannerDetails.append(el('summary', '查看操作日志'));
   const bannerLogs = el('ol', undefined, 'control-log'); bannerDetails.append(bannerLogs);
-  banner.append(bannerHead, bannerMessage, bannerLogin, bannerDetails);
+  banner.append(bannerHead, bannerMessage, bannerSteps, bannerLogin, bannerDetails);
   document.body.append(banner);
   let logSignature = '';
   function fillLog(list, operation) {
@@ -251,7 +251,10 @@ window.TileFlowControl = (() => {
     const shownInline = operation?.action === 'benchmark' && administrator && !mainUnavailable &&
       [...panels].some(panel => panel.kind === 'scheduling');
     const completedNotice = lastOperation && ['succeeded', 'failed'].includes(lastOperation.status);
-    const visible = !explicitLogout && !bannerDismissed && !shownInline && Boolean(pendingId || uncertainSince || completedNotice);
+    const inlineRecovery = completedNotice && administrator && !mainUnavailable &&
+      operation?.action !== 'benchmark' && [...panels].some(panel => panel.kind === 'recovery');
+    if (inlineRecovery && lastOperation?.result?.after_pid === main?.disk?.main_pid) bannerDismissed = true;
+    const visible = !inlineRecovery && !explicitLogout && !bannerDismissed && !shownInline && Boolean(pendingId || uncertainSince || completedNotice);
     banner.hidden = !visible;
     if (!visible) return;
     banner.dataset.status = operation?.status || 'running';
@@ -265,6 +268,8 @@ window.TileFlowControl = (() => {
       : mainUnavailable ? '操作已结束。请选择管理员账户重新进入，查看恢复后的任务与图块。'
         : operation?.status === 'succeeded' ? '操作已完成。如登录状态失效，请重新登录后查看任务。'
           : '请查看错误及回退信息，确认图像服务状态后再继续。';
+    bannerSteps.hidden = operation?.action !== 'crash';
+    if (!bannerSteps.hidden) window.TileFlowRecovery.steps(bannerSteps, operation);
     const signature = JSON.stringify(operation?.log || []);
     if (signature !== logSignature) { logSignature = signature; fillLog(bannerLogs, operation); }
   }
@@ -287,15 +292,22 @@ window.TileFlowControl = (() => {
   document.body.append(dialog);
   let confirmation = null;
   checkbox.addEventListener('change', () => { confirm.disabled = !checkbox.checked; });
-  dialog.addEventListener('close', () => { confirmation = null; });
+  dialog.addEventListener('close', () => { confirmation = null; description.replaceChildren(); });
   form.addEventListener('submit', event => {
     event.preventDefault();
     if (!confirmation || (!acknowledgement.hidden && !checkbox.checked)) return;
-    const { action, options } = confirmation;
+    const { action, options, name, compare } = confirmation;
+    if (name?.value.trim()) options.name = name.value.trim();
+    if (compare && !compare.current(main)) {
+      dialogError.textContent = '当前任务已变化，请取消并重新对比。';
+      confirm.disabled = true;
+      return;
+    }
     dialog.close(); void start(action, options);
   });
-  function confirmAction(action, snapshot = null) {
-    if (unavailable(action)) return;
+  function confirmAction(action, snapshot = null, preview = null) {
+    const previewOnly = action === 'restore' && data.snapshots.length >= data.snapshot_limit;
+    if (unavailable(action) && !previewOnly) return;
     const texts = {
       crash: ['强杀主服务并恢复', '这会对当前图像主服务发送 SIGKILL，网页会短暂断开。服务将自动重新启动，并从磁盘镜像恢复未完成任务。',
         '已提交图块应保留；正在执行的图块会记录中断并重新派发。服务恢复后需要重新登录。'],
@@ -305,15 +317,30 @@ window.TileFlowControl = (() => {
         '备份之后提交的任务将不在恢复后的镜像中。系统会先自动备份当前状态，供后续回退。',
         '图像服务将暂时停止，完成后需要重新登录。'],
     }[action];
+    if (previewOnly) texts.splice(0, texts.length, '查看快照差异', '快照已满。目前仅可对比，无法创建恢复前的回退点。');
     heading.textContent = texts[0];
     description.replaceChildren(...texts.slice(1).map(text => el('p', text)));
-    if (snapshot) description.append(el('p', '备份编号：' + snapshot.id, 'control-backup-id'));
-    acknowledgement.hidden = action !== 'restore'; checkbox.checked = false;
+    dialog.classList.toggle('rv-restore', action === 'restore');
+    let name, compare;
+    if (action === 'backup') {
+      const label = el('label', '快照名称（选填）', 'rv-label');
+      name = el('input'); name.maxLength = 32; name.placeholder = '例如 答辩前的任务';
+      label.append(name); description.append(label);
+    }
+    if (snapshot) {
+      if (!preview || !main) return;
+      compare = window.TileFlowRecovery.compare(main, snapshot, preview);
+      description.prepend(compare.element);
+      description.append(el('p', '备份编号：' + snapshot.id, 'control-backup-id'));
+    }
+    acknowledgement.hidden = action !== 'restore' || previewOnly; checkbox.checked = false;
+    confirm.hidden = previewOnly;
+    cancel.textContent = previewOnly ? '关闭' : '取消';
     confirm.disabled = action === 'restore';
     confirm.textContent = { crash: '确认强杀并恢复', backup: '确认创建备份', restore: '确认恢复此备份' }[action];
     dialogError.textContent = '';
-    confirmation = { action, options: snapshot ? { backup_id: snapshot.id, confirm: 'RESTORE ' + snapshot.id } : {} };
-    dialog.showModal();
+    confirmation = previewOnly ? null : { action, name, compare, options: snapshot ? { backup_id: snapshot.id, confirm: 'RESTORE ' + snapshot.id } : {} };
+    dialog.showModal(); dialog.scrollTop = 0;
   }
   async function start(action, options = {}) {
     if (unavailable(action)) {
@@ -389,150 +416,125 @@ window.TileFlowControl = (() => {
     return `现场控制服务已连接 · 图像服务${data.service?.active ? '运行中' : '暂未运行'}${data.service?.pid ? ' · PID ' + data.service.pid : ''}`;
   }
   function mount(kind, renderScheduling) {
-    const view = el('div', undefined, 'control-live-view' + (kind === 'scheduling' ? ' control-scheduling' : ''));
+    if (kind === 'recovery') {
+      const panel = window.TileFlowRecovery.mount({
+        settings: recoverySettings, confirmAction, operationView, date, unavailable,
+        read: (id, signal) => json('/api/control/snapshots/' + encodeURIComponent(id), { signal }, token, 15000),
+        reconnect: () => { retryAfter = 0; void session(true).then(refresh).catch(error => { errorMessage = error.message; notify(); }); },
+      });
+      const render = () => panel.render(data, main, ready, errorMessage, loading);
+      panels.add({ kind, render, dispose: panel.dispose });
+      render(); renderBanner(); schedule(0);
+      return panel.view;
+    }
+    return mountScheduling(renderScheduling);
+  }
+  function mountScheduling(renderScheduling) {
+    const kind = 'scheduling';
+    const view = el('div', undefined, 'control-live-view control-scheduling');
     const top = el('section', undefined, 'lab-section control-live-head');
-    top.append(el('h3', kind === 'scheduling' ? '① 开始一次对比' : '现场故障与整盘恢复'));
-    top.append(note(kind === 'scheduling'
-      ? '让不同策略处理同样的 3 个任务，看看谁先完成。'
-      : '以下操作作用于当前图像服务。控制服务独立运行，主服务断开时仍能显示操作进度。'));
+    top.append(el('h3', '① 开始一次对比'));
+    top.append(note('让不同策略处理同样的 3 个任务，看看谁先完成。'));
     const status = el('p', '', 'control-status'); status.setAttribute('role', 'status');
     const actions = el('div', undefined, 'lab-controls control-actions');
     const retry = button('重新连接', () => { retryAfter = 0; void session(true).then(refresh).catch(error => { errorMessage = error.message; notify(); }); });
     const operation = el('div', undefined, 'control-operation-slot');
     const output = el('div', undefined, 'control-result-grid');
-    const buttons = [];
-    const live = kind === 'scheduling' ? window.TileFlowProcessVisuals?.liveScheduling() : null;
+    const live = window.TileFlowProcessVisuals?.liveScheduling();
     const operationError = el('p', '', 'control-error'); operationError.setAttribute('role', 'alert'); operationError.hidden = true;
     let replay = null;
     const policyChecks = [];
     const policyPresets = [];
     let selectionHint = null;
-    let select, settings, snapshots, snapshotCount, benchmarkSignature = '', operationSignature = '', snapshotsSignature = '';
-    if (kind === 'scheduling') {
-      settings = el('details', undefined, 'control-schedule-options'); settings.append(el('summary', '调整策略和轮数'));
-      const label = el('label', '每种策略跑几轮 '); select = el('select'); select.setAttribute('aria-label', '每种策略轮数');
-      for (const count of [1, 2, 3]) { const option = el('option', count === 1 ? '1 轮（快速演示）' : count + ' 轮'); option.value = String(count); select.append(option); }
-      select.value = String(benchmarkSettings.repeats);
-      select.addEventListener('change', () => { benchmarkSettings.repeats = Number(select.value); notify(); });
-      label.append(select);
-      const group = el('fieldset', undefined, 'control-policy-options'); group.append(el('legend', '参与对比的策略 · 至少选择两种'));
-      const policyLabels = window.TileFlowProcessVisuals?.policies || { priority: '优先级', fifo: 'FIFO' };
-      for (const [policy, title] of Object.entries(policyLabels)) {
-        const item = el('label'); const input = el('input'); input.type = 'checkbox'; input.value = policy;
-        input.checked = benchmarkSettings.policies.includes(policy);
-        input.addEventListener('change', () => {
-          benchmarkSettings.policies = policyChecks.filter(node => node.checked).map(node => node.value); notify();
-        });
-        item.append(input, el('span', title)); group.append(item); policyChecks.push(input);
-      }
-      const choose = policies => { benchmarkSettings.policies = policies; for (const input of policyChecks) input.checked = policies.includes(input.value); notify(); };
-      const presets = el('div', undefined, 'lab-controls');
-      policyPresets.push(button('全部六种', () => choose(Object.keys(policyLabels))), button('仅优先级与 FIFO', () => choose(['priority', 'fifo'])));
-      presets.append(...policyPresets);
-      selectionHint = note(''); selectionHint.className += ' control-schedule-selection';
-      const rounds = el('div', undefined, 'control-schedule-rounds'); rounds.append(label);
-      settings.append(group, presets, rounds);
-      const guide = window.TileFlowProcessVisuals?.policyGuide(); if (guide) settings.append(guide);
-      settings.append(note('每组使用独立测试服务。这里的选择用于对比实验。'));
-      const run = button('开始对比', () => { void start('benchmark', { repeats: Number(select.value), policies: [...benchmarkSettings.policies] }); });
-      run.className += ' control-start-benchmark';
-      buttons.push([run, 'benchmark']); actions.append(run);
-    } else {
-      const crash = button('强杀主服务并恢复', () => confirmAction('crash'), 'lab-button control-danger');
-      const backup = button('创建整盘备份', () => confirmAction('backup'));
-      buttons.push([crash, 'crash'], [backup, 'backup']); actions.append(crash, backup);
-      const storage = el('section', undefined, 'lab-section control-snapshots');
-      storage.append(el('h3', '可恢复的整盘备份'));
-      snapshotCount = note(''); snapshots = el('div');
-      storage.append(snapshotCount, snapshots); output.append(storage);
+    let select, settings, benchmarkSignature = '', operationSignature = '';
+    settings = el('details', undefined, 'control-schedule-options'); settings.append(el('summary', '调整策略和轮数'));
+    const label = el('label', '每种策略跑几轮 '); select = el('select'); select.setAttribute('aria-label', '每种策略轮数');
+    for (const count of [1, 2, 3]) { const option = el('option', count === 1 ? '1 轮（快速演示）' : count + ' 轮'); option.value = String(count); select.append(option); }
+    select.value = String(benchmarkSettings.repeats);
+    select.addEventListener('change', () => { benchmarkSettings.repeats = Number(select.value); notify(); });
+    label.append(select);
+    const group = el('fieldset', undefined, 'control-policy-options'); group.append(el('legend', '参与对比的策略 · 至少选择两种'));
+    const policyLabels = window.TileFlowProcessVisuals?.policies || { priority: '优先级', fifo: 'FIFO' };
+    for (const [policy, title] of Object.entries(policyLabels)) {
+      const item = el('label'); const input = el('input'); input.type = 'checkbox'; input.value = policy;
+      input.checked = benchmarkSettings.policies.includes(policy);
+      input.addEventListener('change', () => {
+        benchmarkSettings.policies = policyChecks.filter(node => node.checked).map(node => node.value); notify();
+      });
+      item.append(input, el('span', title)); group.append(item); policyChecks.push(input);
     }
+    const choose = policies => { benchmarkSettings.policies = policies; for (const input of policyChecks) input.checked = policies.includes(input.value); notify(); };
+    const presets = el('div', undefined, 'lab-controls');
+    policyPresets.push(button('全部六种', () => choose(Object.keys(policyLabels))), button('仅优先级与 FIFO', () => choose(['priority', 'fifo'])));
+    presets.append(...policyPresets);
+    selectionHint = note(''); selectionHint.className += ' control-schedule-selection';
+    const rounds = el('div', undefined, 'control-schedule-rounds'); rounds.append(label);
+    settings.append(group, presets, rounds);
+    const guide = window.TileFlowProcessVisuals?.policyGuide(); if (guide) settings.append(guide);
+    settings.append(note('每组使用独立测试服务。这里的选择用于对比实验。'));
+    const run = button('开始对比', () => { void start('benchmark', { repeats: Number(select.value), policies: [...benchmarkSettings.policies] }); });
+    run.className += ' control-start-benchmark';
+    actions.append(run);
     actions.append(retry); top.append(actions);
     if (settings) top.append(selectionHint, settings);
     top.append(status);
     if (live) top.append(live.element);
-    if (kind === 'scheduling') {
-      const record = el('details', undefined, 'control-schedule-record'); record.append(el('summary', '查看运行记录'), operation);
-      top.append(operationError, record);
-    } else top.append(operation);
+    const record = el('details', undefined, 'control-schedule-record'); record.append(el('summary', '查看运行记录'), operation);
+    top.append(operationError, record);
     view.append(top, output);
     const panel = { kind, view, dispose() { live?.dispose(); replay?.dispose(); }, render() {
       status.textContent = statusText(); status.classList.toggle('control-error', Boolean(errorMessage));
-      status.hidden = kind === 'scheduling' && ready && !errorMessage && !loading && !sending && !uncertainSince &&
+      status.hidden = ready && !errorMessage && !loading && !sending && !uncertainSince &&
         data.service?.active !== false && (!busy(data.active_operation) || data.active_operation.action === 'benchmark');
       retry.hidden = ready && !errorMessage; retry.disabled = loading || sending;
-      for (const [node, action] of buttons) node.disabled = unavailable(action) ||
-        (action === 'backup' && data.snapshots.length >= data.snapshot_limit);
+
       if (select) select.disabled = unavailable('benchmark');
       if (policyChecks.length) {
         for (const input of policyChecks) input.disabled = unavailable('benchmark');
         for (const preset of policyPresets) preset.disabled = unavailable('benchmark');
         const enough = benchmarkSettings.policies.length >= 2;
-        buttons[0][0].disabled = unavailable('benchmark') || !enough;
+        run.disabled = unavailable('benchmark') || !enough;
         selectionHint.textContent = enough ? `比较 ${benchmarkSettings.policies.length} 种策略 · 每种 ${benchmarkSettings.repeats} 轮`
           : '请至少选择两种策略，再开始对比。';
       }
-      const relevant = displayOperation(kind === 'scheduling'
-        ? [data.active_operation, ...data.recent_operations, lastOperation].find(op => op?.action === 'benchmark')
-        : current());
+      const relevant = displayOperation([data.active_operation, ...data.recent_operations, lastOperation].find(op => op?.action === 'benchmark'));
       const { progress: ignoredProgress, result: operationResult, ...details } = relevant || {};
       const { scheduling: ignoredScheduling, ...resultDetails } = operationResult || {};
       const signature = JSON.stringify({ ...details, ...(operationResult ? { result: resultDetails } : {}) });
       if (signature !== operationSignature) { operationSignature = signature; operation.replaceChildren(operationView(relevant)); }
-      if (kind === 'scheduling') {
-        operationError.hidden = relevant?.status !== 'failed';
-        operationError.textContent = relevant?.status === 'failed' ? '本次对比未完成：' + (relevant.error || relevant.message || '请展开运行记录查看原因。') : '';
-      }
+      operationError.hidden = relevant?.status !== 'failed';
+      operationError.textContent = relevant?.status === 'failed' ? '本次对比未完成：' + (relevant.error || relevant.message || '请展开运行记录查看原因。') : '';
       live?.update(relevant?.progress, relevant);
-      if (kind === 'scheduling') {
-        const summary = data.recent_operations.find(op => op.action === 'benchmark' && op.status === 'succeeded' && op.result?.scheduling);
-        ensureBenchmarkDetails(summary);
-        const completed = displayOperation(summary);
-        const detailState = !summary ? '' : benchmarkDetails.has(summary.id) ? 'full' : summary.details_available !== true ? 'inline'
-          : detailErrors.has(summary.id) ? 'error' : 'loading';
-        const resultSignature = completed ? completed.id + ':' + detailState : '';
-        if (resultSignature !== benchmarkSignature) {
-          benchmarkSignature = resultSignature; replay?.dispose(); replay = null; output.replaceChildren();
-          if (completed) {
-            const metadata = el('details', undefined, 'control-benchmark-meta');
-            metadata.append(el('summary', '查看最近一次完成实验的信息'),
-              note(`${date(completed.result.recorded_at || completed.finished_at)} · 运行编号 ${completed.result.run_id || completed.id}`));
-            if (!replayModels.has(completed.id)) {
-              replayModels.set(completed.id, {});
-              if (replayModels.size > 16) replayModels.delete(replayModels.keys().next().value);
-            }
-            output.append(metadata);
-            if (detailState === 'full' || detailState === 'inline') {
-              replay = window.TileFlowProcessVisuals?.scheduling(completed.result.scheduling, replayModels.get(completed.id));
-              if (replay) output.append(replay.element);
-            } else {
-              const loading = el('section', undefined, 'lab-section control-replay-loading');
-              loading.append(el('h3', '② 回看调度过程'), note(detailState === 'error'
-                ? '暂时无法读取回放详情。下方仍可查看这次实验的实测结果。' : '正在读取这次实验的完整回放；下方实测结果已经可以查看。'));
-              if (detailState === 'error') loading.append(button('重试加载回放', () => {
-                detailErrors.delete(completed.id); ensureBenchmarkDetails(summary); benchmarkSignature = ''; notify();
-              }));
-              output.append(loading);
-            }
-            output.append(...renderScheduling(completed.result.scheduling));
+      const summary = data.recent_operations.find(op => op.action === 'benchmark' && op.status === 'succeeded' && op.result?.scheduling);
+      ensureBenchmarkDetails(summary);
+      const completed = displayOperation(summary);
+      const detailState = !summary ? '' : benchmarkDetails.has(summary.id) ? 'full' : summary.details_available !== true ? 'inline'
+        : detailErrors.has(summary.id) ? 'error' : 'loading';
+      const resultSignature = completed ? completed.id + ':' + detailState : '';
+      if (resultSignature !== benchmarkSignature) {
+        benchmarkSignature = resultSignature; replay?.dispose(); replay = null; output.replaceChildren();
+        if (completed) {
+          const metadata = el('details', undefined, 'control-benchmark-meta');
+          metadata.append(el('summary', '查看最近一次完成实验的信息'),
+            note(`${date(completed.result.recorded_at || completed.finished_at)} · 运行编号 ${completed.result.run_id || completed.id}`));
+          if (!replayModels.has(completed.id)) {
+            replayModels.set(completed.id, {});
+            if (replayModels.size > 16) replayModels.delete(replayModels.keys().next().value);
           }
-        }
-      } else {
-        snapshotCount.textContent = `已保存 ${data.snapshots.length} / ${data.snapshot_limit} 份。` +
-          (data.snapshots.length >= data.snapshot_limit ? '备份数量已达上限，需先由服务器管理员整理备份后再创建或恢复。'
-            : '恢复前还会自动创建一份当前状态备份。');
-        const signature = JSON.stringify([data.snapshots, unavailable('restore'), data.snapshot_limit]);
-        if (signature !== snapshotsSignature) {
-          snapshotsSignature = signature;
-          const rows = data.snapshots.map(snapshot => {
-            const row = el('article', undefined, 'control-snapshot');
-            row.append(el('strong', date(snapshot.created_at)), el('code', snapshot.id),
-              note(`${snapshot.label || '整盘备份'} · ${size(snapshot.bytes)}`));
-            if (snapshot.sha256) { const hash = el('small', 'SHA-256 ' + snapshot.sha256, 'control-hash'); row.append(hash); }
-            const restore = button('恢复此备份', () => confirmAction('restore', snapshot));
-            restore.disabled = unavailable('restore') || data.snapshots.length >= data.snapshot_limit;
-            row.append(restore); return row;
-          });
-          snapshots.replaceChildren(...(rows.length ? rows : [note('尚无整盘备份。先点击“创建整盘备份”保存当前状态。')]));
+          output.append(metadata);
+          if (detailState === 'full' || detailState === 'inline') {
+            replay = window.TileFlowProcessVisuals?.scheduling(completed.result.scheduling, replayModels.get(completed.id));
+            if (replay) output.append(replay.element);
+          } else {
+            const loading = el('section', undefined, 'lab-section control-replay-loading');
+            loading.append(el('h3', '② 回看调度过程'), note(detailState === 'error'
+              ? '暂时无法读取回放详情。下方仍可查看这次实验的实测结果。' : '正在读取这次实验的完整回放；下方实测结果已经可以查看。'));
+            if (detailState === 'error') loading.append(button('重试加载回放', () => {
+              detailErrors.delete(completed.id); ensureBenchmarkDetails(summary); benchmarkSignature = ''; notify();
+            }));
+            output.append(loading);
+          }
+          output.append(...renderScheduling(completed.result.scheduling));
         }
       }
     } };
@@ -544,7 +546,9 @@ window.TileFlowControl = (() => {
     if (mainState.user?.role !== 'admin') { if (token || pendingId || administrator) void logout(); return; }
     if (explicitLogout) return;
     if (username && username !== mainState.user.username) { void logout(); return; }
+    main = mainState;
     username = mainState.user.username; administrator = true; mainUnavailable = false;
+    for (const panel of panels) if (panel.kind === 'recovery') panel.render();
     if ((!token || restoredToken) && !authorizing && Date.now() >= retryAfter) {
       retryAfter = Date.now() + 5000;
       void session().then(refresh).catch(error => { errorMessage = error.message; notify(); schedule(); });
@@ -552,12 +556,14 @@ window.TileFlowControl = (() => {
     renderBanner();
   }
   function authenticationLost() {
+    main = null;
     administrator = false; mainUnavailable = true;
     if (dialog.open) dialog.close();
     renderBanner();
   }
   async function logout() {
     const previous = restoredToken ? '' : token;
+    main = null; recoverySettings.mode = 'crash';
     epoch += 1; clearTimeout(timer); timer = null;
     cancelDetailRequests(); benchmarkDetails.clear(); detailErrors.clear();
     for (const panel of panels) panel.dispose();

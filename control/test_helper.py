@@ -81,6 +81,9 @@ class FakeRuntime:
         assert self.running and self.pid != previous_pid
         return self.service_state()
 
+    def worker_pids(self, pid):
+        return [pid + 1000]
+
     def crash(self, pid):
         assert pid == self.pid and pid > 1
         self.pid += 1  # Fake automatic systemd restart.
@@ -297,6 +300,8 @@ class HelperTest(unittest.TestCase):
         self.assertEqual(result["status"], "succeeded")
         self.assertEqual(result["result"]["before_pid"], 200)
         self.assertEqual(result["result"]["after_pid"], 201)
+        self.assertEqual(result["result"]["before_workers"], [1200])
+        self.assertEqual(result["result"]["after_workers"], [1201])
 
     def test_progress_whitelist_and_bounds(self):
         value = live_progress()
@@ -379,6 +384,26 @@ class HelperTest(unittest.TestCase):
         self.assertIn("visualization", by_id[second["id"]]["result"]["scheduling"]["trials"]["priority"][0])
         self.assertIn("progress", by_id[second["id"]])
         self.assertIn("visualization", self.controller.operation(first["id"])["result"]["scheduling"]["trials"]["priority"][0])
+
+    def test_preview_validation_and_cache(self):
+        for body in ({"action": "backup", "name": "x" * 33}, {"action": "backup", "name": "a\nb"},
+                     {"action": "crash", "name": "a"}):
+            with self.assertRaises(helper.ControlError):
+                self.controller.submit(body)
+        for key in ("../disk", "f" * 32):
+            with self.assertRaises(helper.ControlError):
+                self.controller.snapshot_preview(key)
+        snap = self.run_action({"action": "backup", "name": "  演示  "})["result"]["backup_id"]
+        self.assertEqual(self.controller.state()["snapshots"][0]["name"], "演示")
+        original = self.image.read_bytes()
+        with patch.object(self.runtime, "inspect_backup", create=True, return_value={"jobs": []}) as read:
+            self.assertEqual(self.controller.snapshot_preview(snap), {"jobs": []})
+            self.controller.snapshot_preview(snap)
+            read.assert_called_once()
+            self.controller._snapshot_path(snap).write_bytes(b"changed")
+            with self.assertRaises(helper.ControlError):
+                self.controller.snapshot_preview(snap)
+        self.assertEqual(self.image.read_bytes(), original)
 
     def test_backup_restore_hash_owner_mode_and_prebackup(self):
         backup = self.run_action({"action": "backup"})["result"]

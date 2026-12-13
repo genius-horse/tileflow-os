@@ -466,6 +466,20 @@ class Runtime:
             time.sleep(0.25)
         raise ControlError(504, "服务未在规定时间内恢复健康")
 
+    def worker_pids(self, pid):
+        # Workers can be spawned by different threads. Inspection is best effort
+        # and must never prevent the actual recovery operation.
+        workers = set()
+        for children in Path(f"/proc/{pid}/task").glob("*/children"):
+            try:
+                for child in children.read_text().split():
+                    cmd = Path(f"/proc/{int(child)}/cmdline").read_bytes().split(b"\0")
+                    if cmd[1:2] == [b"--worker"]:
+                        workers.add(int(child))
+            except (OSError, ValueError):
+                continue
+        return sorted(workers)[:16]
+
     def crash(self, pid):
         require(pid > 1 and self.service_state()["pid"] == pid, "主进程已变化，请重试", 409)
         require(Path(f"/proc/{pid}").stat().st_uid == self.account.pw_uid,
@@ -481,6 +495,24 @@ class Runtime:
         regular(target, {0})
         require(not Path(str(source) + JOURNAL).exists(), "源镜像日志未完成回放", 500)
         require(not Path(str(target) + JOURNAL).exists(), "新镜像存在未完成日志", 500)
+
+    def inspect_backup(self, path):
+        # Only the descriptor crosses the privilege boundary. The reader cannot
+        # open the private backup directory or write through stdin.
+        import tempfile
+        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW), "rb") as source, \
+                tempfile.TemporaryFile() as output:
+            try:
+                result = subprocess.run([str(self.cfg.binary_path), "--snapshot-json"],
+                                        stdin=source, stdout=output, stderr=subprocess.DEVNULL,
+                                        user=self.account.pw_uid, group=self.account.pw_gid, extra_groups=[],
+                                        env={"OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"},
+                                        timeout=10, check=False)
+                require(result.returncode == 0 and output.tell() <= MAX_RECORD, "无法解析快照内容", 409)
+                output.seek(0)
+                return json.load(output)
+            except (ValueError, OSError, subprocess.SubprocessError) as error:
+                raise ControlError(503, "快照预览暂不可用") from error
 
     def preflight_memory(self):
         values = dict(line.split(":", 1) for line in Path("/proc/meminfo").read_text().splitlines())
@@ -562,6 +594,8 @@ class Controller:
         self.cfg, self.runtime = config, runtime or Runtime(config)
         self.lock = threading.RLock()
         self.sessions, self.operations = {}, {}
+        self.preview_lock = threading.Lock()
+        self.previews = {}
         # Separate purpose and storage from privileged experiment bearer tokens.
         # Only per-account expiry timestamps are retained; no password is stored.
         self.shortcut_sessions = {}
@@ -645,7 +679,27 @@ class Controller:
         require(file_hash(path) == record["sha256"], "备份完整性校验失败", 409)
         return record, path
 
-    def _new_snapshot(self, label):
+    def snapshot_preview(self, snapshot_id):
+        path = self._snapshot_path(snapshot_id)
+        with self.lock:
+            record = next((item for item in self.snapshots if item["id"] == snapshot_id), None)
+            require(record is not None, "找不到该备份", 404)
+        # Serialize decodes without holding the controller lock during I/O.
+        with self.preview_lock:
+            info = regular(path, {os.geteuid()})
+            key = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, record["sha256"])
+            cached = self.previews.get(snapshot_id)
+            if cached and cached[0] == key:
+                return cached[1]
+            with self.lock:
+                require(self.active is None, "实验进行中，请稍后重新读取快照", 409)
+            self._snapshot(snapshot_id)
+            require(not Path(str(path) + JOURNAL).exists(), "备份包含未回放的日志", 409)
+            preview = self.runtime.inspect_backup(path)
+            self.previews[snapshot_id] = (key, preview)
+            return preview
+
+    def _new_snapshot(self, label, name=""):
         require(len(self.snapshots) < SNAPSHOT_LIMIT, "已达到 8 份快照上限", 409)
         self._image_info()
         snapshot_id = uuid.uuid4().hex
@@ -656,6 +710,8 @@ class Controller:
             require(file_hash(self.cfg.image_path) == digest, "备份镜像哈希不一致", 500)
             record = {"id": snapshot_id, "created_at": now(), "bytes": target.stat().st_size,
                       "sha256": digest, "label": label}
+            if name:
+                record["name"] = name
             with self.lock:
                 self.snapshots.append(record)
                 try:
@@ -675,7 +731,7 @@ class Controller:
     def _phase(self, operation, phase, message):
         with self.lock:
             operation.update(phase=phase, message=message)
-            operation["log"].append({"time": now(), "message": message[:240]})
+            operation["log"].append({"time": now(), "phase": phase, "message": message[:240]})
             operation["log"] = operation["log"][-MAX_LOG:]
             self._persist(operation)
 
@@ -836,10 +892,14 @@ class Controller:
             return copy.deepcopy(self.operations[operation_id])
 
     def submit(self, body):
-        require(isinstance(body, dict) and set(body) <= {"action", "repeats", "policies", "backup_id", "confirm"},
+        require(isinstance(body, dict) and set(body) <= {"action", "repeats", "policies", "backup_id", "confirm", "name"},
                 "实验参数包含未知字段")
         action = body.get("action")
         require(isinstance(action, str) and action in CAPABILITIES, "实验类型无效")
+        if "name" in body:
+            name = body["name"]
+            require(action == "backup" and isinstance(name, str) and len(name) <= 32
+                    and (not name or name.isprintable()), "快照名称最多 32 个可打印字符")
         if action == "benchmark":
             require(type(body.get("repeats", 1)) is int and 1 <= body.get("repeats", 1) <= 3,
                     "实验轮次必须为 1 到 3")
@@ -851,7 +911,7 @@ class Controller:
             require(isinstance(backup_id, str) and ID.fullmatch(backup_id), "备份标识无效")
             require(body.get("confirm") == "RESTORE " + backup_id, "恢复确认文本不匹配")
         else:
-            require(set(body) == {"action"}, "该实验不接受额外参数")
+            require(set(body) <= {"action", "name"}, "该实验不接受额外参数")
         with self.lock:
             require(self.active is None, "已有实验执行中，请等待完成", 409)
             if action in ("backup", "restore"):
@@ -933,13 +993,18 @@ class Controller:
     def _crash(self, operation, _body):
         before = self.runtime.service_state()
         require(before["active"] and before["pid"] > 1, "主服务当前未运行，无法注入故障", 409)
+        old_workers = self.runtime.worker_pids(before["pid"])
         self._phase(operation, "crash", "终止固定服务主进程，等待自动重启")
+        with self.lock:
+            operation["before_pid"] = before["pid"]
         self.runtime.crash(before["pid"])
+        self._phase(operation, "restarting", "已发送强杀信号，等待新进程通过健康检查")
         after = self.runtime.wait_healthy(previous_pid=before["pid"])
         self._phase(operation, "recovered", "主服务已以新 PID 恢复健康，业务页面需重新登录")
-        return {"before_pid": before["pid"], "after_pid": after["pid"], "verified": True}
+        return {"before_pid": before["pid"], "after_pid": after["pid"], "verified": True,
+                "before_workers": old_workers, "after_workers": self.runtime.worker_pids(after["pid"])}
 
-    def _backup(self, operation, _body):
+    def _backup(self, operation, body):
         info = self._image_info()
         self._space([(self.cfg.data_dir / "backups", info.st_size)])
         running = self.runtime.service_state()["active"]
@@ -950,7 +1015,7 @@ class Controller:
             self._phase(operation, "stopping", "正常停止固定服务，取得镜像独占锁")
             self.runtime.stop()
             self._phase(operation, "backup", "回放镜像日志并创建一致的整盘备份")
-            record = self._new_snapshot("手动备份")
+            record = self._new_snapshot("手动备份", body.get("name", "").strip())
             return {"backup_id": record["id"], "sha256": record["sha256"], "bytes": record["bytes"],
                     "verified": True, "service_restarted": running}
         finally:
@@ -983,7 +1048,10 @@ class Controller:
         self.runtime.wait_healthy()
 
     def _restore(self, operation, body):
-        selected, source = self._snapshot(body["backup_id"])
+        # Wait for any in-flight preview to release its shared resource before
+        # stopping the live service. New reads are blocked by self.active.
+        with self.preview_lock:
+            selected, source = self._snapshot(body["backup_id"])
         info = self._image_info()
         self._space([(self.cfg.data_dir / "backups", info.st_size),
                      (self.cfg.image_path.parent, selected["bytes"] + info.st_size)])
@@ -1090,6 +1158,8 @@ class Handler(BaseHTTPRequestHandler):
             if self.headers.get("X-TileFlow-Control-Summary") == "1":
                 return 200, controller.state(compact=True)
             return 200, controller.state()
+        if self.command == "GET" and self.path.startswith("/api/control/snapshots/"):
+            return 200, controller.snapshot_preview(self.path[len("/api/control/snapshots/"):])
         if self.command == "GET" and self.path.startswith("/api/control/operations/"):
             return 200, {"operation": controller.operation(self.path.rsplit("/", 1)[-1])}
         if self.command == "POST" and self.path == "/api/control/operations":

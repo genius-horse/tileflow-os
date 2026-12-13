@@ -318,12 +318,21 @@ def run(args, evidence):
     progress("backup_restore", "running")
     mint(admin, control, issued)
     previous_snapshots = snapshot_ids(control.state())
-    backup = control.finish(control.start("backup"))
+    backup = control.finish(control.start("backup", name="故障恢复后"))
     operations.append(backup)
     after_backup = control.state()
     added = snapshot_ids(after_backup) - previous_snapshots
     check(len(added) == 1, "Backup did not publish exactly one snapshot")
     original_snapshot = next(iter(added))
+    check(next(s for s in after_backup["snapshots"] if s["id"] == original_snapshot)["name"] == "故障恢复后",
+          "Custom snapshot name was lost")
+    preview_path = "/api/control/snapshots/" + original_snapshot
+    control.call(preview_path, bearer=None, status=401)
+    preview = control.call(preview_path)
+    saved = next(j for j in preview["jobs"] if j["id"] == first)
+    check(saved["done"] == saved["total"] and saved["status"] == "done" and
+          saved["thumbnail"].startswith("/9j/") and preview["free_blocks"] < preview["total_blocks"],
+          "Snapshot preview should contain a JPEG, completion and disk usage")
     check(backup.get("result", {}).get("backup_id") == original_snapshot and
           backup["result"].get("verified") is True and backup["result"].get("bytes", 0) > 0 and
           re.fullmatch(r"[0-9a-f]{64}", backup["result"].get("sha256", "")),
@@ -353,6 +362,9 @@ def run(args, evidence):
     automatic = snapshot_ids(restored_state) - snapshot_ids(after_invalid)
     check(len(automatic) == 1, "Restore did not create exactly one pre-restore safety snapshot")
     rollback_snapshot = next(iter(automatic))
+    newer = control.call("/api/control/snapshots/" + rollback_snapshot)
+    check({j["id"] for j in newer["jobs"]} - {j["id"] for j in preview["jobs"]} == {second},
+          "Snapshot preview does not reflect the removed job")
     check(restore.get("result", {}).get("backup_id") == original_snapshot and
           restore["result"].get("rollback_backup_id") == rollback_snapshot and
           restore["result"].get("verified") is True,

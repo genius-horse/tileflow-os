@@ -64,6 +64,8 @@ struct DiskCacheSnapshot {
 class Disk {
 public:
     Disk(const std::string& path, std::size_t capacity_bytes, std::size_t cache_blocks = 64);
+    // Offline inspection only. Borrow a read-only descriptor to a sealed backup.
+    static std::unique_ptr<const Disk> snapshot(int fd);
     ~Disk();
 
     Disk(const Disk&) = delete;
@@ -87,6 +89,7 @@ public:
                           std::size_t grow_to = 0);
 
 private:
+    explicit Disk(int snapshot_fd);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };

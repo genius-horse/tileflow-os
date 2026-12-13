@@ -3,6 +3,7 @@
 window.TileFlowLab = (() => {
   const tabs = { disk: '磁盘与 inode', cache: 'LRU 缓存', scheduling: '调度对比', recovery: '恢复实验' };
   let state, body, selected = 'disk', path = '/jobs', offset = 0, revision = 0, initialized = false;
+  let reopenRecovery = false;
   let cachePanel, cacheSettings = {};
   function clearVisuals() {
     cachePanel?.dispose();
@@ -215,12 +216,18 @@ window.TileFlowLab = (() => {
       state = data;
       if (data.user.role !== 'admin') return;
       if (!initialized) init();
+      if (reopenRecovery) {
+        reopenRecovery = false; selected = 'recovery';
+        root().open = true;
+        requestAnimationFrame(() => root().scrollIntoView({ block: 'start' }));
+      }
       if (removed) {
         path = '/jobs'; offset = 0;
         if (selected === 'disk' && root().open) void render();
       }
     },
-    reset() {
+    reset(expired = false) {
+      reopenRecovery = expired && root().open && selected === 'recovery';
       clearVisuals();
       cacheSettings = {};
       window.TileFlowControl?.releasePanels();

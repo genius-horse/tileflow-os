@@ -1,4 +1,5 @@
 #include "service.hpp"
+#include "base64.hpp"
 #include "control_client.hpp"
 #include "seams.hpp"
 #include "storage_cli.hpp"
@@ -517,7 +518,8 @@ public:
             }
             for (const auto& item : high_) queues["high"].push_back({{"job", item.job}, {"tile", item.tile}});
             for (const auto& item : normal_) queues["normal"].push_back({{"job", item.job}, {"tile", item.tile}});
-            storage = {{"total_blocks", st.total_blocks}, {"free_blocks", st.free_blocks},
+            storage = {{"main_pid", ::getpid()}, {"image_bytes", image_bytes_},
+                       {"total_blocks", st.total_blocks}, {"free_blocks", st.free_blocks},
                        {"total_inodes", st.total_inodes}, {"free_inodes", st.free_inodes},
                        {"cache_capacity", st.cache_capacity}, {"cache_hits", st.cache_hits},
                        {"cache_misses", st.cache_misses}};
@@ -864,10 +866,13 @@ private:
                 job.error = "作业已在上次运行时终止，镜像未能保存最后的错误详情";
             }
             std::size_t interrupted = 0;
+            // Persist this boundary even after retries replace the current tile state.
+            std::string boundary;
             for (const auto& record : snapshot.at("tiles")) {
                 Tile tile{{record.at("x"), record.at("y"), record.at("w"), record.at("h")}};
                 tile.attempts = record.at("attempts");
                 const bool committed = disk_.exists(tile_path(id, job.tiles.size()));
+                boundary.push_back(committed ? 'R' : 'W');
                 for (auto& attempt : tile.attempts) {
                     next_attempt_ = std::max(next_attempt_, attempt.at("attempt").get<Id>() + 1);
                     if (attempt.at("status") == "running") {
@@ -880,6 +885,7 @@ private:
                             attempt["status"] = "failed";
                             attempt["reason"] = "server_restart";
                             attempt["error"] = "服务重启时未发现该次派发的图块结果";
+                            boundary.back() = 'I';
                             ++interrupted;
                         }
                     }
@@ -897,7 +903,8 @@ private:
             if (active(job)) {
                 job.recovery = {{"time", timestamp()}, {"retained_tiles", job.completed},
                                 {"missing_tiles", job.tiles.size() - job.completed},
-                                {"interrupted_attempts", interrupted}};
+                                {"interrupted_attempts", interrupted},
+                                {"tile_map", boundary}, {"pid", ::getpid()}};
                 event("job_recovered", id, 0, 0, 0, "已从镜像恢复进度，只调度缺少结果的图块");
                 events_.back().update(job.recovery);
             }
@@ -1154,6 +1161,7 @@ private:
     Config options_;
     JobSelector selector_;
     Disk disk_;
+    const std::uintmax_t image_bytes_ = std::filesystem::file_size(options_.disk);
     std::vector<Slot> slots_;
     std::mutex mutex_;
     std::mutex seams_mutex_;
@@ -1218,6 +1226,46 @@ bool wants_preview(const httplib::Request& request) {
     return request.has_param("preview") && request.get_param_value("preview") == "1";
 }
 
+}
+
+// Parse the same manifest as scheduler recovery, without instantiating a
+// scheduler, repairing metadata, or dispatching unfinished jobs.
+std::string snapshot_json(int fd) {
+    auto disk = Disk::snapshot(fd);
+    const auto st = disk->stats();
+    Json jobs = Json::array();
+    if (disk->exists("/jobs")) {
+        for (const auto& folder : disk->list("/jobs")) {
+            if (folder.empty() || folder.find_first_not_of("0123456789") != std::string::npos) continue;
+            const auto id = std::stoull(folder);
+            const auto path = base(id);
+            if (!disk->exists(path + "/meta.json")) continue;
+            const auto meta = Json::parse(disk->read(path + "/meta.json"));
+            const auto total = meta.at("tiles").size();
+            std::size_t done = 0;
+            for (std::size_t i = 0; i < total; ++i)
+                if (disk->exists(tile_path(id, i))) ++done;
+            const bool failed = meta.at("status") == "failed" ||
+                (meta.value("uses_run_marker", false) && !disk->exists(path + "/active"));
+            jobs.push_back({{"id", id}, {"name", meta.at("name")}, {"owner", meta.at("owner")},
+                            {"submitted", meta.at("submitted")}, {"op", meta.at("op")},
+                            {"status", disk->exists(path + "/final.png") ? "done" : failed ? "failed" : "queued"},
+                            {"done", done}, {"total", total}});
+        }
+    }
+    std::sort(jobs.begin(), jobs.end(), [](const Json& a, const Json& b) {
+        return a.at("submitted") > b.at("submitted");
+    });
+    // Bound decoding costs on the 2 GiB host. Text details cover every job.
+    for (std::size_t i = 0; i < jobs.size() && i < 4; ++i) {
+        auto& job = jobs[i];
+        try {
+            const auto source = disk->read(base(job.at("id").get<Id>()) + "/source");
+            job["thumbnail"] = base64(preview_jpeg(source, 112));
+        } catch (const std::exception&) { /* A missing preview must not hide a job. */ }
+    }
+    return serialize({{"jobs", std::move(jobs)}, {"total_blocks", st.total_blocks},
+                      {"free_blocks", st.free_blocks}});
 }
 
 int serve(const Config& options) {

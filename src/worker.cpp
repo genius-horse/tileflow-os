@@ -242,12 +242,12 @@ Bytes encode(const Image& image) {
     return bytes;
 }
 
-Bytes preview_jpeg(const Bytes& encoded) {
+Bytes preview_jpeg(const Bytes& encoded, int max_edge) {
     auto pixels = cv::imdecode(encoded, cv::IMREAD_COLOR);
     if (pixels.empty()) throw std::runtime_error("preview decode failed");
     const auto edge = std::max(pixels.cols, pixels.rows);
-    if (edge > 1024) {
-        const auto scale = 1024.0 / edge;
+    if (edge > max_edge) {
+        const auto scale = static_cast<double>(max_edge) / edge;
         cv::resize(pixels, pixels, cv::Size(std::max(1, cvRound(pixels.cols * scale)),
                                           std::max(1, cvRound(pixels.rows * scale))),
                    0, 0, cv::INTER_AREA);

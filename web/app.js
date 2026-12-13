@@ -342,8 +342,7 @@ function endSession(expired) {
   byId('trace-arrival').replaceChildren();
   byId('trace-decision-events').replaceChildren();
   for (const id of ['trace-range', 'trace-policy', 'verify-status', 'job-recovery', 'queue-decision', 'retry-summary', 'job-name']) write(id, '');
-  byId('experiment-lab').open = false;
-  window.TileFlowLab?.reset();
+  window.TileFlowLab?.reset(expired);
   window.TileFlowSeams.select(null);
   history.clear();
   renderKeys.clear();

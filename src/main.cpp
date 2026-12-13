@@ -48,6 +48,10 @@ int main(int argc, char** argv) {
             std::cout << "Image copied to " << argv[3] << '\n';
             return 0;
         }
+        if (action == "--snapshot-json" && argc == 2) {
+            std::cout << snapshot_json(0) << '\n';
+            return 0;
+        }
         if (action == "--grow" && argc == 5) {
             Disk::copyImage(argv[2], argv[3], std::size_t(number(argv[4], 4, 4096)) * 1024 * 1024);
             std::cout << "Expanded and verified offline image: " << argv[3] << '\n';

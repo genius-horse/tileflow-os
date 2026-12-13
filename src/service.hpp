@@ -19,6 +19,7 @@ struct Config {
     std::string policy = "priority";
 };
 
+std::string snapshot_json(int fd);
 int serve(const Config& options);
 
 }

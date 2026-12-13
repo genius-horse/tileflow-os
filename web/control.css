@@ -22,12 +22,6 @@
 .control-log {padding:0;margin:10px 0;list-style:none;max-height:220px;overflow:auto}
 .control-log li {display:grid;grid-template-columns:minmax(130px,auto) 1fr;gap:12px;margin:7px 0;font-size:12px;overflow-wrap:anywhere}
 .control-log time {color:var(--muted);font-variant-numeric:tabular-nums}
-.control-snapshots {grid-column:1/-1}
-.control-snapshot {padding:13px 0;border-top:1px solid var(--border);display:grid;gap:6px;min-width:0}
-.control-snapshot>strong {font-size:14px}
-.control-snapshot>code {font-family:var(--mono);font-size:12px;overflow-wrap:anywhere}
-.control-snapshot>.lab-note {margin:0}
-.control-snapshot>.lab-button {justify-self:start;margin-top:4px}
 .control-hash {display:block;color:var(--muted);font:11px var(--mono);overflow-wrap:anywhere}
 .control-history {grid-column:1/-1;border:1px solid var(--border);border-radius:10px;padding:14px 16px;min-width:0}
 .control-history>summary {font-size:14px;color:var(--muted)}
