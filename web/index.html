@@ -5,8 +5,8 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10111c">
   <title>TileFlow OS · 图像调度台</title>
-  <link rel="stylesheet" href="/styles.css?v=10">
-  <link rel="stylesheet" href="/lab.css?v=9">
+  <link rel="stylesheet" href="/styles.css?v=11">
+  <link rel="stylesheet" href="/lab.css?v=10">
   <link rel="stylesheet" href="/deadlock.css?v=3">
   <link rel="stylesheet" href="/producer-consumer.css?v=1">
   <link rel="stylesheet" href="/control.css?v=4">
@@ -25,9 +25,9 @@
   <script src="/paging.js?v=1" defer></script>
   <script src="/deadlock.js?v=3" defer></script>
   <script src="/producer-consumer.js?v=1" defer></script>
-  <script src="/lab.js?v=18" defer></script>
+  <script src="/lab.js?v=19" defer></script>
   <script src="/seams.js?v=2" defer></script>
-  <script src="/app.js?v=20" defer></script>
+  <script src="/app.js?v=21" defer></script>
 </head>
 <body>
   <aside id="recovery-notice" hidden aria-label="服务恢复通知">
@@ -272,11 +272,6 @@
           <div class="attempt-list" id="attempt-list"></div>
         </section>
 
-        <details class="panel" id="experiment-lab" hidden>
-          <summary>实验台</summary>
-          <div id="lab-content"></div>
-        </details>
-
         <details class="panel records">
           <summary>运行记录</summary>
           <div class="records-layout">
@@ -291,6 +286,7 @@
           </div>
         </details>
       </div>
+      <section id="experiment-lab" aria-label="实验内容" hidden></section>
     </main>
   </div>
 

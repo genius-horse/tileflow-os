@@ -227,13 +227,8 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   color: #dfd2ff;
   box-shadow: inset 0 0 0 1px #6c588d66;
 }
-.lab-focused .main-content > :not(.dashboard, #schedule-notices),
-.lab-focused .dashboard > :not(#experiment-lab),
-.lab-focused #experiment-lab > summary { display: none; }
-.lab-focused .dashboard { display: block; }
+.lab-focused .main-content > :not(#experiment-lab, #schedule-notices) { display: none; }
 .lab-focused .main-content { padding-top: 20px; }
-.lab-focused #experiment-lab { background: none; border: 0; padding: 0; box-shadow: none; }
-.lab-focused #lab-content { padding: 0; }
 @media (max-width: 760px) {
   .topbar-inner:has(.workspace-switch:not([hidden])) {
     flex-wrap: wrap;
@@ -353,13 +348,11 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   grid-template-areas:
     "preview system"
     "timeline tile"
-    "lab lab"
     "records records";
   align-items: stretch;
   gap: 14px;
 }
 .dashboard:has(#system[hidden]) { grid-template-areas: "preview preview" "timeline tile" "records records"; }
-#experiment-lab { grid-area: lab; padding-block: 0; }
 .panel {
   min-width: 0;
   border: 1px solid var(--border);
@@ -696,7 +689,7 @@ progress::-moz-progress-bar { background: var(--accent); }
 .attempt p { color: var(--red); overflow-wrap: anywhere; }
 
 .records { grid-area: records; padding-block: 0; }
-:is(.records, #experiment-lab) > summary {
+.records > summary {
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -706,8 +699,8 @@ progress::-moz-progress-bar { background: var(--accent); }
   font-size: 15px;
   font-weight: 700;
 }
-:is(.records, #experiment-lab) > summary::-webkit-details-marker { display: none; }
-:is(.records, #experiment-lab) > summary::after {
+.records > summary::-webkit-details-marker { display: none; }
+.records > summary::after {
   content: '';
   width: 8px;
   aspect-ratio: 1;
@@ -716,7 +709,7 @@ progress::-moz-progress-bar { background: var(--accent); }
   border-width: 0 1px 1px 0;
   transform: translateY(-2px) rotate(45deg);
 }
-:is(.records, #experiment-lab)[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.records[open] > summary::after { transform: translateY(2px) rotate(225deg); }
 .records-layout { display: grid; grid-template-columns: minmax(220px, .9fr) minmax(0, 2fr); gap: 20px; padding: 12px 0 15px; border-top: 1px solid var(--border); }
 .dashboard:has(#system[hidden]) .records-layout { grid-template-columns: minmax(0, 1fr); }
 .dashboard:has(#system[hidden]) .disk-panel { display: none; }
@@ -837,7 +830,6 @@ dialog::backdrop { background: #0a0b18bd; backdrop-filter: blur(3px); }
       "system"
       "timeline"
       "tile"
-      "lab"
       "records";
   }
   .dashboard:has(#system[hidden]) { grid-template-areas: "preview" "timeline" "tile" "records"; }

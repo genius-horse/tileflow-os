@@ -346,7 +346,7 @@ function endSession(expired) {
   byId('trace-arrival').replaceChildren();
   byId('trace-decision-events').replaceChildren();
   for (const id of ['trace-range', 'trace-policy', 'verify-status', 'job-recovery', 'queue-decision', 'retry-summary', 'job-name']) write(id, '');
-  window.TileFlowLab?.reset(expired);
+  window.TileFlowLab?.reset();
   window.TileFlowSeams.select(null);
   history.clear();
   renderKeys.clear();
@@ -419,7 +419,6 @@ function renderWorkspace() {
   write('account-role', admin ? '管理员' : '普通用户');
   write('account-avatar', state.user.username.slice(0, 1).toUpperCase());
   show('system', admin);
-  show('experiment-lab', admin);
   const jobs = [...(state.jobs || [])].sort((a, b) => b.submitted - a.submitted || Number(b.id) - Number(a.id));
   const live = livePreviewJob(state);
   if (inspectingDuring !== live?.id || !jobForSelection()) inspectingDuring = null;
