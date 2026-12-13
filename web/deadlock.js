@@ -1,9 +1,9 @@
 'use strict';
 
 window.TileFlowDeadlock = (() => {
-  const scenarios = {pair:'两线程死锁', triple:'三线程死锁', wait:'普通等待'};
+  const scenarios = {pair:'两线程死锁', triple:'三线程死锁', banker:'银行家算法 · 死锁避免'};
   const events = {
-    allocated:'分配资源', waiting:'等待', detected:'发现死锁', rollback:'解除死锁',
+    granted:'批准', deferred:'暂缓', allocated:'分配资源', waiting:'等待', detected:'发现死锁', rollback:'解除死锁',
     acquired:'获得资源', released:'完成', retry:'重新执行', finished:'全部完成'
   };
   const resource = id => 'ABC'[id - 1];
@@ -108,8 +108,9 @@ window.TileFlowDeadlock = (() => {
       const freed = frame?.event === 'rollback' && hit.tasks.some(w => w.id === frame.actor && w.held.includes(t.id));
       vertex(resource(t.id), holder ? thread(holder) + ' 持有' : freed ? '刚释放' : '空闲',
         holder && cycle.has(holder) ? 'danger' : holder ? 'owned' : 'free');
-      const detail = t.want ? '申请 ' + resource(t.want) : ({
-        holding:'已持有', rollback:'已回退', working:'执行中', done:'已完成'
+      const detail = t.status === 'deferred' ? (t.wait_for ? '等待 ' : '暂缓 ') + resource(t.want)
+        : t.want ? '申请 ' + resource(t.want) : ({
+        ready:'待申请', holding:'已持有', rollback:'已回退', working:'执行中', done:'已完成'
       })[t.status] || t.plan;
       vertex(thread(t.id), detail, active ? 'danger' : t.status || 'preview', t.tid);
     }
@@ -154,18 +155,27 @@ window.TileFlowDeadlock = (() => {
     }
     const ids = el('small');
     const caption = el('strong');
-    panel.append(key, caption, message, ids);
+    const bank = el('div', undefined, 'bank-details');
+    const availability = el('div'), table = el('table');
+    table.setAttribute('aria-label', '当前资源分配和剩余需求');
+    const header = table.createTHead().insertRow();
+    for (const name of ['线程', '最大需求', '已持有', '还需要']) header.append(el('th', name));
+    const rows = table.createTBody();
+    bank.append(availability, table);
+    panel.append(key, caption, message, bank, ids);
     diagram.append(canvas, panel);
     board.append(headline, diagram);
     const steps = el('div', undefined, 'dead-steps');
     const history = el('div', undefined, 'dead-history');
     const heading = el('strong');
     const jump = button('查看死锁瞬间', () => {
-      viewed = viewed === null ? state.frames.findIndex(f => f.event === 'detected') : null;
+      const event = choice === 'banker' ? 'deferred' : 'detected';
+      viewed = viewed === null ? state.frames.findIndex(f => f.event === event) : null;
       show();
     });
     const compare = button('查看自动解除', () => {
-      viewed = state.frames.findIndex(f => f.event === 'rollback');
+      const next = choice === 'banker' ? 'granted' : 'rollback';
+      viewed = state.frames.findIndex((f, i) => i > viewed && f.event === next);
       show();
     });
     history.append(controls(heading, controls(compare, jump)), steps);
@@ -178,6 +188,49 @@ window.TileFlowDeadlock = (() => {
       if (narrow !== compact) { compact = narrow; redrawGraph?.(); }
     });
     resize.observe(canvas);
+    function showBanker(f, tasks, frames, running) {
+      const resources = list => list.map(resource).join(' ') || '—';
+      const deferred = f?.event === 'deferred', done = f?.event === 'finished';
+      const order = done ? frames.filter(x => ['released','finished'].includes(x.event)).map(x => x.actor) : f?.sequence;
+      board.dataset.stage = !f ? 'normal' : deferred || f.event === 'waiting' ? 'waiting' : 'safe';
+      status.textContent = !f ? (running ? '正在启动' : '实验预览') : done ? '已避免死锁'
+        : deferred ? '暂缓分配' : f.event === 'granted' ? '安全分配' : f.event === 'waiting' ? '等待资源' : '已释放资源';
+      trail.textContent = !f ? '银行家算法' : (done ? '完成顺序' : '当前安全序列') + '　' + order.map(thread).join(' → ');
+      const actor = f && thread(f.actor);
+      const r = f?.trial && resource(f.trial.resource);
+      const task = f?.tasks.find(t => t.id === f.actor);
+      const blocked = frames.find(x => x.event === 'deferred');
+      if (!f) {
+        caption.textContent = '先试分配，再决定';
+        message.textContent = 'A、B、C 各有一份。只有能找到让所有线程依次完成的安全序列，才会批准申请。';
+      } else if (deferred) {
+        caption.textContent = actor + ' 申请 ' + r + ' · 试分配不安全';
+        message.textContent = '若把 ' + r + ' 给 ' + actor + '，三个线程就各缺一份资源，谁也无法完成。' + r + ' 仍然空闲，先让 ' + thread(order[0]) + ' 完成。';
+      } else if (f.event === 'granted') {
+        const resumed = blocked && blocked.ms < f.ms && blocked.actor === f.actor && blocked.trial.resource === f.trial.resource;
+        caption.textContent = actor + ' 获得 ' + r + (resumed ? ' · 重新检查通过' : ' · 检查通过');
+        message.textContent = task.need.length
+          ? '分配后仍有安全序列。' + actor + ' 还需要 ' + resources(task.need) + '，可以先让 ' + thread(order[0]) + ' 完成。'
+          : actor + ' 已拿齐所需资源，完成后将释放 ' + resources(task.held) + '。';
+      } else if (done) {
+        caption.textContent = '全部完成 · 无需回退';
+        message.textContent = blocked ? thread(blocked.actor) + ' 的申请先被暂缓，随后安全获批。所有资源都已释放。'
+          : '所有线程都已完成，资源全部释放。';
+      } else {
+        caption.textContent = actor + ' ' + events[f.event];
+        message.textContent = f.event === 'waiting' ? explain(f) : actor + ' 已释放资源。系统将重新检查后续申请。';
+      }
+      const free = f?.available ?? [1, 2, 3];
+      availability.textContent = '当前空闲　' + (free.length ? resources(free) : '无');
+      rows.replaceChildren(...tasks.map(t => {
+        const row = el('tr');
+        if (f?.actor === t.id) row.className = 'bank-actor';
+        row.append(el('th', thread(t.id)), el('td', resources(t.maximum)), el('td', resources(t.held)),
+          el('td', t.status === 'done' ? '完成' : resources(t.need)));
+        return row;
+      }));
+    }
+
     function show() {
       const running = !!state?.running;
       const frames = state?.scenario === choice ? state.frames : [];
@@ -190,37 +243,50 @@ window.TileFlowDeadlock = (() => {
         b.disabled = running;
         b.setAttribute('aria-pressed', String(choice === id));
       }
-      const count = choice === 'triple' ? 3 : 2;
-      const tasks = f?.tasks || Array.from({length:count}, (_, i) => ({
-        id:i + 1, held:running ? [] : [i + 1],
-        plan:running ? '启动中' : choice === 'wait' && i === 1 ? '用完释放' : '将申请 ' + resource((i + 1) % count + 1)
-      }));
-      const loop = f?.cycle || [];
-      const done = f?.event === 'finished';
-      const edges = tasks.filter(t => t.wait_for).map(t => thread(t.id) + ' → ' + thread(t.wait_for));
-      board.dataset.stage = loop.length ? 'danger' : done || f?.victim ? 'safe' : edges.length ? 'waiting' : 'normal';
-      status.textContent = !f ? (running ? '正在分配' : '实验预览') : loop.length ? '检测到死锁'
-        : done ? (hit ? '死锁已解除' : '无死锁') : f.victim ? '等待环已解除' : edges.length ? '等待中 · 无环' : '正常执行';
-      trail.textContent = loop.length ? '等待关系　' + chain(loop) : done && hit ? '曾出现 ' + chain(hit.cycle)
-        : edges.length ? '等待关系　' + edges.join('　') : f ? '无等待关系' : scenarios[choice];
-      clock.textContent = f ? (replay ? '回看' : done ? '用时' : '事件时间') + ' · ' + (f.ms / 1000).toFixed(1) + ' 秒' : '';
-      message.textContent = f ? explain(f, hit) : running ? '正在启动服务器线程…' : choice === 'wait'
-        ? 'T1 等待 T2，T2 可以自行完成。观察系统是否会误判。'
-        : '每个线程都需要两份资源。启动后，观察系统如何发现循环等待并自动解除。';
-      caption.textContent = !f ? '实验说明' : f.event === 'rollback' ? '断点 × · ' + thread(f.actor) + ' 回退'
-        : loop.length ? '等待环闭合' : events[f.event];
+      const banker = choice === 'banker';
+      const count = choice === 'pair' ? 2 : 3;
+      const tasks = f?.tasks || Array.from({length:count}, (_, i) => {
+        const maximum = [i + 1, (i + 1) % count + 1];
+        return {
+          id:i + 1, maximum, need:maximum, held:running || banker ? [] : [i + 1],
+          plan:running ? '启动中' : banker ? '待申请' : '将申请 ' + resource(maximum[1])
+        };
+      });
+      bank.hidden = !banker;
+      key.lastChild.hidden = banker;
+      clock.textContent = f ? (replay ? '回看' : f.event === 'finished' ? '用时' : '事件时间') + ' · ' + (f.ms / 1000).toFixed(1) + ' 秒' : '';
+      if (banker) {
+        showBanker(f, tasks, frames, running);
+      } else {
+        const loop = f?.cycle || [];
+        const done = f?.event === 'finished';
+        const edges = tasks.filter(t => t.wait_for).map(t => thread(t.id) + ' → ' + thread(t.wait_for));
+        board.dataset.stage = loop.length ? 'danger' : done || f?.victim ? 'safe' : edges.length ? 'waiting' : 'normal';
+        status.textContent = !f ? (running ? '正在分配' : '实验预览') : loop.length ? '检测到死锁'
+          : done ? (hit ? '死锁已解除' : '无死锁') : f.victim ? '等待环已解除' : edges.length ? '等待中 · 无环' : '正常执行';
+        trail.textContent = loop.length ? '等待关系　' + chain(loop) : done && hit ? '曾出现 ' + chain(hit.cycle)
+          : edges.length ? '等待关系　' + edges.join('　') : f ? '无等待关系' : scenarios[choice];
+        message.textContent = f ? explain(f, hit) : running ? '正在启动服务器线程…'
+          : '每个线程都需要两份资源。启动后，观察系统如何发现循环等待并自动解除。';
+        caption.textContent = !f ? '实验说明' : f.event === 'rollback' ? '断点 × · ' + thread(f.actor) + ' 回退'
+          : loop.length ? '等待环闭合' : events[f.event];
+      }
       ids.hidden = !f;
       ids.replaceChildren(...(f ? tasks.map(t => el('span', thread(t.id) + ' · TID ' + t.tid)) : []));
       redrawGraph = () => drawGraph(graph, tasks, f, hit, compact);
       redrawGraph();
-      compare.hidden = running || !hit || f?.event !== 'detected';
+      const keyEvent = banker ? 'deferred' : 'detected';
+      compare.hidden = running || f?.event !== keyEvent;
+      compare.textContent = banker ? '查看安全分配' : '查看自动解除';
       history.hidden = !frames.length;
       heading.textContent = running ? '实时过程' : '实验过程 · 点击任一步回看';
-      jump.hidden = running || (!hit && !replay);
-      jump.textContent = replay ? '返回结果' : '查看死锁瞬间';
+      jump.hidden = running || (!replay && !frames.some(frame => frame.event === keyEvent));
+      jump.textContent = replay ? '返回结果' : banker ? '查看暂缓瞬间' : '查看死锁瞬间';
       steps.replaceChildren(...frames.map((item, i) => {
         const label = ['waiting','released','acquired','retry'].includes(item.event) ? thread(item.actor) + ' ' : '';
-        const b = button(label + events[item.event], () => { viewed = i === frames.length - 1 ? null : i; show(); });
+        const text = item.event === 'granted' ? resource(item.trial.resource) + ' → ' + thread(item.actor)
+          : item.event === 'deferred' ? '暂缓 ' + thread(item.actor) : label + events[item.event];
+        const b = button(text, () => { viewed = i === frames.length - 1 ? null : i; show(); });
         b.prepend(el('small', (item.ms / 1000).toFixed(1) + 's'));
         b.disabled = running;
         b.dataset.event = item.event;

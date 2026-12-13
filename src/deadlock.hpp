@@ -21,7 +21,12 @@ public:
 
 private:
     using Clock = std::chrono::steady_clock;
+    using Owners = std::array<int, 4>;
     void work(int id);
+    void bankerWork(int id, std::unique_lock<std::mutex>& lock);
+    std::array<int, 2> claims(int id) const;
+    std::vector<int> available(const Owners& allocation) const;
+    std::vector<int> safeOrder(Owners work) const;
     std::vector<int> cycle() const;
     void record(const char* event, int actor = 0);
     nlohmann::json state() const;
@@ -35,7 +40,9 @@ private:
     unsigned long long run_ = 0;
     Clock::time_point started_;
     std::string scenario_;
-    std::array<int, 4> owners_{}, requests_{}, tids_{};
+    int turn_ = 1;
+    Owners owners_{};
+    std::array<int, 4> requests_{}, tids_{};
     std::array<std::string, 4> status_{};
     nlohmann::json frames_ = nlohmann::json::array();
 };

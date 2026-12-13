@@ -1296,7 +1296,7 @@ int serve(const Config& options) {
         if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");
         const Json body = Json::parse(request.body);
         if (!body.is_object() || body.size() != 1 || !body.contains("scenario") ||
-            (body["scenario"] != "pair" && body["scenario"] != "triple" && body["scenario"] != "wait"))
+            (body["scenario"] != "pair" && body["scenario"] != "triple" && body["scenario"] != "banker"))
             throw HttpError(400, "请选择有效的死锁实验场景");
         Json initial;
         if (!deadlock.start(body.at("scenario"), initial))

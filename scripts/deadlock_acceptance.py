@@ -1,6 +1,7 @@
 """Exercise the shared deadlock monitor on an isolated Linux service."""
 import argparse
 import json
+from itertools import permutations
 from pathlib import Path
 import tempfile
 import time
@@ -17,6 +18,57 @@ def start(client, scenario, status=200):
         return json.loads(response)
 
 
+def check_banker(frames):
+    # Independent oracle: exhaust every possible completion order.
+    claims = {1: {1, 2}, 2: {2, 3}, 3: {3, 1}}
+    def orders(held, active):
+        for order in permutations(active):
+            work = {1, 2, 3}.difference(*held.values())
+            for worker in order:
+                if not (claims[worker] - held[worker]) <= work:
+                    break
+                work.update(held[worker])
+            else:
+                yield list(order)
+
+    previous = {id_: set() for id_ in claims}
+    blocked = []
+    completed = []
+    for f in frames:
+        assert not f['cycle'] and not f['victim']
+        active = {t['id'] for t in f['tasks'] if t['status'] != 'done'}
+        held = {t['id']: set(t['held']) for t in f['tasks']}
+        assert set(f['available']) == {1, 2, 3}.difference(*held.values())
+        assert f['sequence'] in list(orders(held, active))
+        for t in f['tasks']:
+            i = t['id']
+            assert set(t['maximum']) == claims[i]
+            assert set(t['need']) == (claims[i] - held[i] if i in active else set())
+        actor = f['actor']
+        if f['event'] in ('released', 'finished'):
+            assert previous[actor] == claims[actor]
+            assert held == {**previous, actor: set()}
+            completed.append(actor)
+        else:
+            trial = f['trial']
+            r = trial['resource']
+            assert r in claims[actor] and not any(r in assets for assets in previous.values())
+            tentative = {**previous, actor: previous[actor] | {r}}
+            choices = list(orders(tentative, active))
+            assert trial['safe'] == bool(choices)
+            assert set(trial['available']) == {1, 2, 3}.difference(*tentative.values())
+            if choices:
+                assert f['event'] == 'granted' and trial['sequence'] in choices
+                assert held == tentative
+            else:
+                assert f['event'] == 'deferred' and not trial['sequence']
+                assert held == previous and f['tasks'][actor-1]['want'] == r
+                blocked.append((actor, r, f['sequence']))
+        previous = held
+    assert blocked == [(3, 3, [2, 1, 3])]
+    assert completed == [2, 1, 3]
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--binary', type=Path, default=ROOT / 'build/tileflow')
@@ -29,7 +81,7 @@ def main():
         alice.call('/api/deadlock', status=403)
         start(alice, 'pair', 403)
         start(admin, 'invalid', 400)
-        for number, scenario in enumerate(('pair', 'triple', 'wait'), 1):
+        for number, scenario in enumerate(('pair', 'triple', 'banker'), 1):
             run = start(admin, scenario)
             assert run['running'] and run['run'] == number
             start(observer, 'pair', 409)
@@ -42,7 +94,7 @@ def main():
                     break
                 if state['frames']:
                     frame = state['frames'][-1]
-                    if frame['event'] == 'detected' and not live:
+                    if frame['event'] in ('detected', 'deferred') and not live:
                         tids = {t['tid'] for t in frame['tasks']}
                         assert len(tids) == len(frame['tasks'])
                         assert all(Path(f'/proc/{proc.pid}/task/{tid}').exists() for tid in tids)
@@ -61,9 +113,9 @@ def main():
                 owners = {r: t['id'] for t in f['tasks'] for r in t['held']}
                 assert len(owners) == sum(len(t['held']) for t in f['tasks'])
                 assert all(t['wait_for'] == owners.get(t['want'], 0) for t in f['tasks'])
-            if scenario == 'wait':
-                assert 'waiting' in events and not any(f['cycle'] or f['victim'] for f in frames)
-                assert 'rollback' not in events and 'retry' not in events
+            if scenario == 'banker':
+                assert live
+                check_banker(frames)
             else:
                 assert live and events.count('detected') == events.count('rollback') == events.count('retry') == 1
                 assert events.index('detected') < events.index('rollback') < events.index('retry')
