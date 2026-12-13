@@ -405,6 +405,59 @@ class HelperTest(unittest.TestCase):
                 self.controller.snapshot_preview(snap)
         self.assertEqual(self.image.read_bytes(), original)
 
+    def test_delete_at_limit_only_removes_selected_backup(self):
+        ids = [self.run_action({"action": "backup"})["result"]["backup_id"] for _ in range(8)]
+        target = ids.pop(2)
+        self.controller.previews[target] = ("cached", {})
+        self.image.write_bytes(b"current state")
+        pid = self.runtime.pid
+        request = {"action": "delete_backup", "backup_id": target, "confirm": "DELETE " + target}
+        outcome = self.run_action(request)
+        self.assertEqual(outcome["status"], "succeeded")
+        self.assertNotIn(target, self.controller.previews)
+        self.assertFalse(self.controller._snapshot_path(target).exists())
+        self.assertEqual(self.image.read_bytes(), b"current state")
+        self.assertEqual(self.runtime.pid, pid)
+        self.assertEqual([s["id"] for s in helper.Controller(self.config, self.runtime).snapshots], ids)
+        for key in ids:
+            self.assertEqual(self.controller._snapshot(key)[1].read_bytes(), b"original image")
+        with self.assertRaises(helper.ControlError):
+            self.controller.submit(request)
+        self.assertEqual(self.run_action({"action": "backup"})["status"], "succeeded")
+
+    def test_delete_guards_and_catalog_failure(self):
+        key = self.run_action({"action": "backup"})["result"]["backup_id"]
+        request = {"action": "delete_backup", "backup_id": key, "confirm": "DELETE " + key}
+        for changes in ({"backup_id": "../disk"}, {"confirm": "RESTORE " + key}, {"confirm": ""},
+                        {"path": "disk.img"}, {"name": "x"}, {"repeats": 1}):
+            with self.assertRaises(helper.ControlError):
+                self.controller.submit({**request, **changes})
+        self.controller.marker.touch()
+        with self.assertRaises(helper.ControlError):
+            self.controller.submit(request)
+        self.controller.marker.unlink()
+        original = helper.write_json
+        def fail_catalog(path, data):
+            if path == self.controller.catalog_path:
+                raise OSError("catalog write failed")
+            original(path, data)
+        with patch.object(helper, "write_json", side_effect=fail_catalog):
+            self.assertEqual(self.run_action(request)["status"], "failed")
+        self.assertEqual(self.controller._snapshot(key)[1].read_bytes(), b"original image")
+
+    def test_interrupted_deletion_follows_committed_catalog(self):
+        key = self.run_action({"action": "backup"})["result"]["backup_id"]
+        path = self.controller._snapshot_path(key)
+        staged = path.with_suffix(".deleting")
+        path.rename(staged)
+        reopened = helper.Controller(self.config, self.runtime)
+        self.assertEqual(reopened._snapshot(key)[1].read_bytes(), b"original image")
+        path.rename(staged)
+        helper.write_json(reopened.catalog_path, [])
+        self.assertEqual(helper.Controller(self.config, self.runtime).snapshots, [])
+        self.assertFalse(staged.exists())
+        self.assertFalse(path.exists())
+
     def test_backup_restore_hash_owner_mode_and_prebackup(self):
         backup = self.run_action({"action": "backup"})["result"]
         self.assertTrue(self.runtime.running)

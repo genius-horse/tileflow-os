@@ -3,7 +3,7 @@
 // The control service keeps running while the image service is offline.
 window.TileFlowControl = (() => {
   const key = 'tileflow-control-session-v1';
-  const labels = { benchmark: '调度对比', crash: '主服务强杀与恢复', backup: '整盘备份', restore: '整盘恢复' };
+  const labels = { benchmark: '调度对比', crash: '主服务强杀与恢复', backup: '整盘备份', restore: '整盘恢复', delete_backup: '删除备份' };
   const statuses = { queued: '等待执行', running: '正在执行', succeeded: '已完成', failed: '失败' };
   const busy = op => op && ['queued', 'running'].includes(op.status);
   const needsRestart = action => ['crash', 'backup', 'restore'].includes(action);
@@ -253,7 +253,7 @@ window.TileFlowControl = (() => {
     const completedNotice = lastOperation && ['succeeded', 'failed'].includes(lastOperation.status);
     const inlineRecovery = completedNotice && administrator && !mainUnavailable &&
       operation?.action !== 'benchmark' && [...panels].some(panel => panel.kind === 'recovery');
-    if (inlineRecovery && lastOperation?.result?.after_pid === main?.disk?.main_pid) bannerDismissed = true;
+    if (inlineRecovery && (operation.action === 'delete_backup' || lastOperation?.result?.after_pid === main?.disk?.main_pid)) bannerDismissed = true;
     const visible = !inlineRecovery && !explicitLogout && !bannerDismissed && !shownInline && Boolean(pendingId || uncertainSince || completedNotice);
     banner.hidden = !visible;
     if (!visible) return;
@@ -282,7 +282,8 @@ window.TileFlowControl = (() => {
   const description = el('div', undefined, 'control-confirm-description');
   const acknowledgement = el('label', undefined, 'control-acknowledgement');
   const checkbox = el('input'); checkbox.type = 'checkbox';
-  acknowledgement.append(checkbox, el('span', '我已确认备份时间、编号及恢复影响。'));
+  const acknowledgementText = el('span');
+  acknowledgement.append(checkbox, acknowledgementText);
   const dialogError = el('p', '', 'control-error'); dialogError.setAttribute('role', 'alert');
   const dialogButtons = el('div', undefined, 'control-dialog-actions');
   const cancel = button('取消', () => dialog.close());
@@ -306,6 +307,7 @@ window.TileFlowControl = (() => {
     dialog.close(); void start(action, options);
   });
   function confirmAction(action, snapshot = null, preview = null) {
+    const deleting = action === 'delete_backup';
     const previewOnly = action === 'restore' && data.snapshots.length >= data.snapshot_limit;
     if (unavailable(action) && !previewOnly) return;
     const texts = {
@@ -313,6 +315,8 @@ window.TileFlowControl = (() => {
         '已提交图块应保留；正在执行的图块会记录中断并重新派发。服务恢复后需要重新登录。'],
       backup: ['创建整盘备份', '图像服务将暂时停止，保存当前完整磁盘镜像后重新启动。',
         '操作期间暂停提交任务；完成后需要重新登录。备份包含当前图片、图块和任务记录。'],
+      delete_backup: ['删除备份', '仅删除这份备份并释放一个快照名额。当前任务、图片和其他备份不受影响。',
+        '删除后无法再用这份备份恢复数据。'],
       restore: ['恢复此备份', `将当前图片、图块与任务整体回滚到 ${date(snapshot?.created_at)} 的备份。`,
         '备份之后提交的任务将不在恢复后的镜像中。系统会先自动备份当前状态，供后续回退。',
         '图像服务将暂时停止，完成后需要重新登录。'],
@@ -327,19 +331,24 @@ window.TileFlowControl = (() => {
       name = el('input'); name.maxLength = 32; name.placeholder = '例如 答辩前的任务';
       label.append(name); description.append(label);
     }
-    if (snapshot) {
+    if (deleting) {
+      const info = el('strong', [snapshot.name, snapshot.label, date(snapshot.created_at), size(snapshot.bytes)].filter(Boolean).join(' · '));
+      description.prepend(info);
+      if (data.snapshots.length === 1) description.append(el('p', '这是最后一份备份。删除后将没有可恢复的快照。', 'control-error'));
+    } else if (snapshot) {
       if (!preview || !main) return;
       compare = window.TileFlowRecovery.compare(main, snapshot, preview);
       description.prepend(compare.element);
-      description.append(el('p', '备份编号：' + snapshot.id, 'control-backup-id'));
     }
-    acknowledgement.hidden = action !== 'restore' || previewOnly; checkbox.checked = false;
+    if (snapshot) description.append(el('p', '备份编号：' + snapshot.id, 'control-backup-id'));
+    acknowledgementText.textContent = deleting ? '我已核对备份，知道删除后无法撤销。' : '我已确认备份时间、编号及恢复影响。';
+    acknowledgement.hidden = !snapshot || previewOnly; checkbox.checked = false;
     confirm.hidden = previewOnly;
     cancel.textContent = previewOnly ? '关闭' : '取消';
-    confirm.disabled = action === 'restore';
-    confirm.textContent = { crash: '确认强杀并恢复', backup: '确认创建备份', restore: '确认恢复此备份' }[action];
+    confirm.disabled = Boolean(snapshot);
+    confirm.textContent = { crash: '确认强杀并恢复', backup: '确认创建备份', restore: '确认恢复此备份', delete_backup: '确认删除备份' }[action];
     dialogError.textContent = '';
-    confirmation = previewOnly ? null : { action, name, compare, options: snapshot ? { backup_id: snapshot.id, confirm: 'RESTORE ' + snapshot.id } : {} };
+    confirmation = previewOnly ? null : { action, name, compare, options: snapshot ? { backup_id: snapshot.id, confirm: (deleting ? 'DELETE ' : 'RESTORE ') + snapshot.id } : {} };
     dialog.showModal(); dialog.scrollTop = 0;
   }
   async function start(action, options = {}) {

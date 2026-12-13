@@ -45,7 +45,7 @@ SHORTCUT_TTL_MS = 60 * 60 * 1000
 SHORTCUT_ACCOUNTS = ("alice", "bob", "admin")
 ID = re.compile(r"[a-f0-9]{32}\Z")
 JOURNAL = ".tileflow-journal"
-CAPABILITIES = {action: True for action in ("benchmark", "crash", "backup", "restore")}
+CAPABILITIES = {action: True for action in ("benchmark", "crash", "backup", "restore", "delete_backup")}
 PROGRESS_STAGES = {"preparing", "starting", "running", "between_runs", "finished"}
 POLICIES = ("priority", "fifo", "sjf", "srtf", "rr", "mlfq")
 DEFAULT_POLICIES = ("priority", "fifo")
@@ -621,6 +621,11 @@ class Controller:
         for snapshot in self.snapshots:
             require(isinstance(snapshot, dict) and isinstance(snapshot.get("id"), str) and ID.fullmatch(snapshot["id"]),
                     "快照标识无效", 500)
+        # A deletion commits with catalog.json. Reconcile staged files if
+        # the helper exited between rename, catalog replacement and unlink.
+        for staged in (config.data_dir / "backups").glob("*.deleting"):
+            if ID.fullmatch(staged.stem):
+                self._finish_delete(staged, self.snapshots)
         unfinished = []
         for path in sorted((config.data_dir / "operations").glob("*.json")):
             require(ID.fullmatch(path.stem), "实验记录标识无效", 500)
@@ -681,11 +686,11 @@ class Controller:
 
     def snapshot_preview(self, snapshot_id):
         path = self._snapshot_path(snapshot_id)
-        with self.lock:
-            record = next((item for item in self.snapshots if item["id"] == snapshot_id), None)
-            require(record is not None, "找不到该备份", 404)
         # Serialize decodes without holding the controller lock during I/O.
         with self.preview_lock:
+            with self.lock:
+                record = next((item for item in self.snapshots if item["id"] == snapshot_id), None)
+                require(record is not None, "找不到该备份", 404)
             info = regular(path, {os.geteuid()})
             key = (info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns, record["sha256"])
             cached = self.previews.get(snapshot_id)
@@ -698,6 +703,42 @@ class Controller:
             preview = self.runtime.inspect_backup(path)
             self.previews[snapshot_id] = (key, preview)
             return preview
+
+    def _finish_delete(self, staged, catalog):
+        regular(staged, {os.geteuid()})
+        if any(s["id"] == staged.stem for s in catalog):
+            target = self._snapshot_path(staged.stem)
+            require(not target.exists() and not target.is_symlink(), "备份目录存在冲突", 409)
+            os.replace(staged, target)
+        else:
+            staged.unlink()
+        sync_directory(staged.parent)
+
+    def _delete_backup(self, operation, body):
+        snapshot_id = body["backup_id"]
+        path = self._snapshot_path(snapshot_id)
+        staged = path.with_suffix(".deleting")
+        self._phase(operation, "deleting", "正在删除指定备份")
+        with self.preview_lock, self.lock:
+            require(not self.marker.exists(), "有待完成的恢复，暂不能删除备份", 409)
+            regular(path, {os.geteuid()})
+            require(not staged.exists() and not staged.is_symlink(), "该备份正在删除", 409)
+            remaining = [s for s in self.snapshots if s["id"] != snapshot_id]
+            require(len(remaining) == len(self.snapshots) - 1, "备份编号不唯一或已失效", 409)
+            os.replace(path, staged)
+            try:
+                sync_directory(path.parent)
+                write_json(self.catalog_path, remaining)
+            except Exception:
+                # The atomic catalog replacement may have succeeded before
+                # the final directory sync failed. Follow the on-disk state.
+                self.snapshots = read_json(self.catalog_path, os.geteuid())
+                self._finish_delete(staged, self.snapshots)
+                raise
+            self.snapshots = remaining
+            self.previews.pop(snapshot_id, None)
+            self._finish_delete(staged, remaining)
+        return {"backup_id": snapshot_id}
 
     def _new_snapshot(self, label, name=""):
         require(len(self.snapshots) < SNAPSHOT_LIMIT, "已达到 8 份快照上限", 409)
@@ -905,19 +946,22 @@ class Controller:
                     "实验轮次必须为 1 到 3")
             require(not ({"backup_id", "confirm"} & set(body)), "调度实验参数无效")
             validate_policies(body.get("policies", list(DEFAULT_POLICIES)))
-        elif action == "restore":
-            require(not ({"repeats", "policies"} & set(body)), "恢复参数无效")
+        elif action in ("restore", "delete_backup"):
+            require(set(body) == {"action", "backup_id", "confirm"}, "备份操作参数无效")
             backup_id = body.get("backup_id")
             require(isinstance(backup_id, str) and ID.fullmatch(backup_id), "备份标识无效")
-            require(body.get("confirm") == "RESTORE " + backup_id, "恢复确认文本不匹配")
+            prefix = "RESTORE " if action == "restore" else "DELETE "
+            require(body["confirm"] == prefix + backup_id, "备份操作确认文本不匹配")
         else:
             require(set(body) <= {"action", "name"}, "该实验不接受额外参数")
         with self.lock:
             require(self.active is None, "已有实验执行中，请等待完成", 409)
             if action in ("backup", "restore"):
                 require(len(self.snapshots) < SNAPSHOT_LIMIT, "已达到 8 份快照上限，无法保留新的回退点", 409)
-            if action == "restore":
+            if action in ("restore", "delete_backup"):
                 require(any(item["id"] == body["backup_id"] for item in self.snapshots), "找不到该备份", 404)
+            if action == "delete_backup":
+                require(not self.marker.exists(), "有待完成的恢复，暂不能删除备份", 409)
             operation = {"id": uuid.uuid4().hex, "action": action, "status": "queued", "phase": "queued",
                          "message": "实验已排队", "created_at": now(), "finished_at": None,
                          "log": [{"time": now(), "message": "实验已排队"}]}

@@ -66,7 +66,7 @@
 .rv-entry:before {content:"";position:absolute;left:-24px;top:23px;background:var(--accent);width:8px;height:8px;border-radius:50%;border:2px solid var(--well)}
 .rv-entry strong {overflow-wrap:anywhere}
 .rv-entry>.rv-row>strong {font-size:16px}
-.rv-entry>.rv-row:has(button) {position:absolute;right:18px;bottom:12px}
+.rv-entry>.rv-actions {position:absolute;right:18px;bottom:12px}
 .rv-entry details {border-top:1px solid var(--border);padding-top:16px;margin-top:4px;padding-bottom:6px}
 .rv-entry details[open] {padding-bottom:42px}
 .rv-entry details small {margin-top:8px}
@@ -95,7 +95,7 @@
   .rv-workers {grid-template-columns:repeat(2,minmax(0,1fr));padding-top:16px}
   .rv-workers:after,.rv-worker:before {display:none}
   .rv-stats {grid-template-columns:repeat(2,minmax(0,1fr))}
-  .rv-entry>.rv-row:has(button) {position:static}
+  .rv-entry>.rv-actions {position:static;justify-content:flex-end}
   .rv-entry details[open] {padding-bottom:4px}
   .rv-thumbs img {width:40px;height:36px}
   .rv-steps span {font-size:11px}

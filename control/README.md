@@ -119,6 +119,12 @@ timeout. Excess connections receive 503 and close.
   helper crash during image replacement. A stale journal from the replaced
   inode is preserved privately, never applied to the rollback image.
 
+The administrator operation `delete_backup` requires a catalogued `backup_id` and
+the exact confirmation `DELETE <backup_id>`. It removes one manual or automatic
+snapshot without stopping the main service. The helper serializes removal with
+other operations and snapshot previews. If interrupted, the committed catalog
+determines whether to restore or discard the staged file on startup.
+
 At most **eight snapshots**, including pre-restore snapshots, may be retained.
 The ninth backup or a restore without room for its rollback snapshot is rejected.
 There is no public deletion API. Free-space checks reserve full-size images and

@@ -228,24 +228,27 @@ window.TileFlowRecovery = (() => {
     const top = box('rv-row');
     const count = node('h3'), create = button('创建整盘备份', () => api.confirmAction('backup'), 'rv-primary');
     top.append(count, create);
+    const feedback = note('');
+    feedback.setAttribute('role', 'status');
     const help = note(''), timeline = box('rv-timeline'), present = box('rv-current');
-    element.append(top, help, present, timeline);
+    element.append(top, help, feedback, present, timeline);
     const entries = new Map();
     let currentKey = '', loading = false, paused = false;
-    function entry(snap, index) {
+    function entry(snap) {
       const row = node('article', 'rv-entry');
       const header = box('rv-row');
-      const name = snap.name || '快照 ' + String(index).padStart(2, '0');
+      const name = snap.name || '快照 ' + snap.id.slice(0, 6);
       header.append(node('strong', '', name), node('span', 'rv-note', api.date(snap.created_at)));
       const meta = note(snap.label + ' · ' + size(snap.bytes));
       const content = box('rv-content');
-      const actions = box('rv-row'), more = node('details');
+      const actions = box('rv-row rv-actions'), more = node('details');
       more.append(node('summary', '', '查看详情'), node('small', 'control-hash', '编号 ' + snap.id),
         node('small', 'control-hash', 'SHA-256 ' + snap.sha256));
       const item = { row, snap, more, content, preview: null, error: false };
       const restore = button('对比并恢复', () => api.confirmAction('restore', snap, item.preview));
       item.restore = restore; restore.disabled = true;
-      actions.append(restore);
+      item.remove = button('删除备份', () => api.confirmAction('delete_backup', { ...snap, name }), 'control-danger');
+      actions.append(item.remove, restore);
       content.append(note('等待读取快照…'));
       row.append(header, meta, content, actions, more);
       return item;
@@ -300,7 +303,7 @@ window.TileFlowRecovery = (() => {
       paused = !visible || !ready || Boolean(data.active_operation);
       count.textContent = '整盘快照 · ' + n + ' / ' + data.snapshot_limit;
       create.disabled = atLimit || api.unavailable('backup');
-      help.textContent = atLimit ? '快照已满。请先由服务器管理员整理备份，留出自动回退所需的位置。'
+      help.textContent = atLimit ? '快照已满。请先删除一份不再需要的备份，留出自动回退所需的位置。'
         : '选择快照可先查看任务变化。恢复前会自动备份当前状态，占用一个位置。';
       const key = [main.jobs.length, main.disk.free_blocks, main.disk.image_bytes].join('/');
       if (key !== currentKey) {
@@ -309,16 +312,26 @@ window.TileFlowRecovery = (() => {
           usage(main.disk, size(main.disk.image_bytes)));
       }
       if (!visible) return;
+      const recent = data.active_operation || data.recent_operations[0];
+      feedback.hidden = recent?.action !== 'delete_backup' ||
+        (recent.status === 'succeeded' && main.server_time - recent.finished_at > 12000);
+      if (!feedback.hidden) {
+        feedback.classList.toggle('control-error', recent.status === 'failed');
+        const text = recent.status === 'succeeded' ? '已删除备份 ' + recent.result.backup_id.slice(0, 6) + '，当前任务未改变。'
+          : recent.error || '正在删除备份…';
+        if (feedback.textContent !== text) feedback.textContent = text;
+      }
       for (const [id, item] of entries) {
         if (!data.snapshots.some(s => s.id === id)) { item.row.remove(); entries.delete(id); }
       }
       data.snapshots.forEach((s, i) => {
         if (!entries.has(s.id)) {
-          const item = entry(s, n - i);
+          const item = entry(s);
           entries.set(s.id, item);
           timeline.insertBefore(item.row, timeline.children[i] || null);
         }
         const item = entries.get(s.id);
+        item.remove.disabled = api.unavailable('delete_backup');
         item.restore.textContent = atLimit ? '查看差异' : '对比并恢复';
         item.restore.disabled = !item.preview || api.unavailable('restore');
       });
@@ -371,7 +384,7 @@ window.TileFlowRecovery = (() => {
       trigger.disabled = api.unavailable('crash') || !data.service.active;
       backups.update(data, main, ready, !showing);
       const op = [data.active_operation, ...data.recent_operations].find(op => op &&
-        (showing ? op.action === 'crash' : ['backup', 'restore'].includes(op.action)));
+        (showing ? op.action === 'crash' : ['backup', 'restore', 'delete_backup'].includes(op.action)));
       const key = [showing, op?.id, op?.phase, op?.status, op?.finished_at].join('/');
       if (opKey !== key) {
         opKey = key; record.hidden = !op;
