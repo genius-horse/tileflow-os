@@ -42,14 +42,29 @@ TileFlow OS 是一个运行在 Linux 上的操作系统课程项目。浏览器�
 
 ## 管理员实验台
 
-展开「实验台」，选择下面四个入口。云端已安装独立控制服务。仅启动 C++ 程序也能完成图片处理、切换策略、终止单个工作进程、检查磁盘和对比 LRU 容量。
+展开「实验台」，选择下面五个入口。云端已安装独立控制服务。仅启动 C++ 程序也能完成图片处理、切换策略、终止单个工作进程、检查磁盘、对比 LRU 容量和运行死锁实验。
 
 | 入口 | 怎样操作 | 影响范围 |
 | --- | --- | --- |
 | 磁盘与 inode | 切换原图和最终图片，通过连线图和全盘、局部位图查看物理块分配 | 读取正在使用的课程镜像 |
 | LRU 缓存 | 选择样例，播放或逐步查看左右两组缓存 | 使用临时镜像实测，调整容量不影响主服务 |
 | 调度对比 | 点「开始对比」，或先展开「调整策略和轮数」 | 控制服务启动独立实验，完成后可回放时间线和查看实测中位数 |
+| 死锁检测与自动解除 | 选场景并点「开始实验」，观察资源占用、循环等待、回退与重试 | 管理员共享同一轮服务器线程实验，资源与图片处理隔离 |
 | 恢复实验 | 在「故障恢复」观察进程与图块，在「系统快照」创建、对比、恢复或删除备份 | 强杀、备份和恢复后要重新登录。删除备份不会中断服务 |
+
+### 死锁检测与自动解除
+
+两台设备都以管理员身份打开该标签。任选一台点「开始实验」，另一台会同步显示每个线程的 Linux TID、持有资源和等待关系。运行时不需要手动解除。完成后点「查看死锁瞬间」或时间线上的任一步回看，点「返回结果」结束回看。
+
+| 场景 | 观察重点 |
+| --- | --- |
+| 两线程死锁 | T1 持有 A 等 B，T2 持有 B 等 A。系统回退 T2，T1 完成后 T2 重新取得资源并完成。 |
+| 三线程死锁 | T1 → T2 → T3 → T1。T3 释放 C 后，T2、T1 依次完成，最后重试 T3。 |
+| 普通等待 | T1 等 T2 释放 B，T2 无需其他资源。只有等待，没有环，不触发回退。 |
+
+箭头从等待者指向当前持有者。每种实验资源只有一份，每个线程一次只等一份资源。服务器根据实际占用和请求关系查找等待环，检测到环后选择环内编号最大的线程，让它撤销请求并释放资源。其余线程完成后，该线程一次性重新取得所需的两份资源。演示延时用于看清步骤，等待时长不参与判定。
+
+实验只管理独立 C++ 线程申请的 A、B、C，使用条件变量阻塞和唤醒。检测范围不包含图片工作进程、磁盘锁或主机其他程序。服务器同时只运行一轮，关闭标签页后仍继续执行。仅保留最近一轮的内存记录，开始下一轮或重启主服务后清空。
 
 ### LRU 容量对比
 
@@ -134,6 +149,7 @@ python3 scripts/state_delta_acceptance.py --evidence build/delta.json
 python3 scripts/schedule_notices_acceptance.py
 python3 scripts/storage_management_acceptance.py
 python3 scripts/live_monitor_acceptance.py
+python3 scripts/deadlock_acceptance.py
 python3 scripts/cache_scenarios_acceptance.py --binary build/tileflow --evidence build/cache.json
 python3 scripts/cache_live_acceptance.py
 python3 scripts/recovery_acceptance.py --binary build/tileflow --evidence build/recovery.json
@@ -158,6 +174,7 @@ python3 scripts/acceptance.py --binary build/tileflow --benchmark \
 | [文件系统](src/disk.cpp) | 使用 4096 字节块、超级块、inode 表、位图、目录项和直接及间接索引。每个作业在 `/jobs/ID` 下保存原图、`meta.json`、图块和 `final.png` |
 | [工作台](web/app.js)、[会话](web/session.js) 与 [时间线](web/trace.js) | 首次拉取完整快照，之后获取变化和执行中的任务。前台活跃时约 400 ms 更新一次，后台间隔约 2.5 秒。JPEG 预览按需加载，下载和逐像素校验使用无损 PNG |
 | [LRU 容量对比](web/cache-lab.js) 与 [命令行实验](src/storage_cli.cpp) | 记录每次真实读取前后的块顺序、命中和淘汰。工作台回放测量结果。主服务可通过 `--cache-blocks` 设置缓存格数，默认 64 格 |
+| [死锁检测](src/deadlock.cpp) 与 [实验界面](web/deadlock.js) | 管理员通过 `POST /api/deadlock` 启动场景，`GET /api/deadlock` 读取同一轮等待图与事件快照。 |
 | [现场实验](web/control.js) 与 [控制服务](control/helper.py) | 独立执行调度对比、主进程故障注入、整盘备份和恢复，主服务短暂断开时仍可报告进度 |
 
 首次派发前持久化尝试编号和 PID。恢复时按镜像内实际存在的图块文件判断进度，避免重复计算已提交的图块。元数据事务使用有界重做日志。服务异常退出后，请保留原镜像和同目录的 `.tileflow-journal` 文件，供启动时重放。事件流保留最近 4096 条，图块尝试历史随作业保存。测试覆盖 Linux 进程异常退出，未验证物理掉电。

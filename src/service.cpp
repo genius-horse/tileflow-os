@@ -1,4 +1,5 @@
 #include "service.hpp"
+#include "deadlock.hpp"
 #include "base64.hpp"
 #include "control_client.hpp"
 #include "seams.hpp"
@@ -1278,6 +1279,7 @@ int serve(const Config& options) {
     // request parameter. Other values retain normal password authentication.
     const char* demo_login_setting = std::getenv("TILEFLOW_DEMO_LOGIN");
     const bool demo_login = demo_login_setting && std::string(demo_login_setting) == "1";
+    DeadlockLab deadlock;
     httplib::Server http;
     http.set_payload_max_length(max_upload + 65536);
     http.set_read_timeout(15);
@@ -1286,6 +1288,21 @@ int serve(const Config& options) {
     if (!http.set_mount_point("/", options.web.string()))
         throw std::runtime_error("Cannot load web assets: " + options.web.string());
     http.Get("/api/health", [](const auto&, auto& response) { reply(response, {{"status", "ok"}}); });
+    http.Get("/api/deadlock", endpoint([&](const auto& request, auto& response) {
+        if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");
+        reply(response, deadlock.snapshot());
+    }));
+    http.Post("/api/deadlock", endpoint([&](const auto& request, auto& response) {
+        if (scheduler.identify(request).role != "admin") throw HttpError(403, "需要管理员权限");
+        const Json body = Json::parse(request.body);
+        if (!body.is_object() || body.size() != 1 || !body.contains("scenario") ||
+            (body["scenario"] != "pair" && body["scenario"] != "triple" && body["scenario"] != "wait"))
+            throw HttpError(400, "请选择有效的死锁实验场景");
+        Json initial;
+        if (!deadlock.start(body.at("scenario"), initial))
+            throw HttpError(409, "已有实验正在运行，已同步当前进度");
+        reply(response, initial);
+    }));
     http.Get("/api/login-options", endpoint([&](const auto& request, auto& response) {
         Json quick = demo_login ? Json::array({"alice", "bob", "admin"}) : Json::array();
         if (!demo_login && !tab_mode(request)) {

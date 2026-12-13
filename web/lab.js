@@ -1,11 +1,12 @@
 'use strict';
 
 window.TileFlowLab = (() => {
-  const tabs = { disk: '磁盘与 inode', cache: 'LRU 缓存', scheduling: '调度对比', recovery: '恢复实验' };
+  const tabs = { disk: '磁盘与 inode', cache: 'LRU 缓存', scheduling: '调度对比', deadlock: '死锁检测与自动解除', recovery: '恢复实验' };
   let state, body, selected = 'disk', revision = 0, initialized = false;
   let reopenRecovery = false;
-  let diskPanel, cachePanel, cacheSettings = {};
+  let diskPanel, deadlockPanel, cachePanel, cacheSettings = {};
   function clearVisuals() {
+    deadlockPanel?.dispose(); deadlockPanel = null;
     diskPanel?.dispose(); diskPanel = null;
     cachePanel?.dispose();
     cachePanel = null;
@@ -131,6 +132,10 @@ window.TileFlowLab = (() => {
         diskPanel = window.TileFlowDisk.mount({ request, button, el, controls, note });
         diskPanel.update(state);
         panels = [diskPanel.element];
+      }
+      if (choice === 'deadlock') {
+        deadlockPanel = window.TileFlowDeadlock.mount({ request, button, el, controls, note });
+        panels = [deadlockPanel.element];
       }
       if (choice === 'cache') {
         cachePanel = window.TileFlowCacheLab.mount(cacheSettings, request);
