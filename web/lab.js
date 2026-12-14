@@ -10,6 +10,7 @@ window.TileFlowLab = (() => {
   const lab = document.getElementById('experiment-lab');
   const recovery = document.getElementById('recovery');
   const recoveryBody = recovery.querySelector('.lab-body');
+  let recoveryExpanded = true;
   let state, body, selected;
   let diskPanel, deadlockPanel, bufferPanel, cachePanel, cacheSettings = {};
   let pagingPanel, pagingSettings = {};
@@ -141,14 +142,21 @@ window.TileFlowLab = (() => {
     );
   }
   recovery.addEventListener('toggle', () => {
-    // Ignore queued toggle events after navigation or logout.
+    // Programmatic changes already mounted or released the panel synchronously.
     if (recovery.hidden || !lab.hidden || state?.user?.role !== 'admin') return;
-    showRecovery(recovery.open);
-    if (recovery.open && location.hash !== '#recovery') {
+    if (recovery.open === recoveryBody.hasChildNodes()) return;
+    recoveryExpanded = recovery.open;
+    showRecovery(recoveryExpanded);
+    if (recoveryExpanded && location.hash !== '#recovery') {
       window.history.replaceState(null, '', '#recovery');
-    } else if (!recovery.open && location.hash === '#recovery') {
+    } else if (!recoveryExpanded && location.hash === '#recovery') {
       window.history.replaceState(null, '', '#overview');
     }
+  });
+  // Return here after a service restart without moving a fresh login down the page.
+  recoveryBody.addEventListener('click', event => {
+    if (event.target.closest('button') && location.hash !== '#recovery')
+      window.history.replaceState(null, '', '#recovery');
   });
   function render() {
     const choice = selected;
@@ -211,7 +219,8 @@ window.TileFlowLab = (() => {
     } else {
       if (!lab.hidden) hideLab();
       const requested = location.hash === '#recovery';
-      showRecovery(requested);
+      if (requested) recoveryExpanded = true;
+      showRecovery(recoveryExpanded);
       if (requested) requestAnimationFrame(() => {
         if (recovery.open && !recovery.hidden) recovery.scrollIntoView({ block: 'start' });
       });
@@ -245,6 +254,7 @@ window.TileFlowLab = (() => {
     },
     reset() {
       recovery.hidden = true;
+      recoveryExpanded = true;
       showRecovery(false);
       hideLab();
       cacheSettings = {};
