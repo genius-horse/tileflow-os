@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="theme-color" content="#10111c">
   <title>TileFlow OS · 图像调度台</title>
-  <link rel="stylesheet" href="/styles.css?v=11">
+  <link rel="stylesheet" href="/styles.css?v=12">
   <link rel="stylesheet" href="/lab.css?v=10">
   <link rel="stylesheet" href="/deadlock.css?v=3">
   <link rel="stylesheet" href="/producer-consumer.css?v=1">
@@ -25,7 +25,7 @@
   <script src="/paging.js?v=1" defer></script>
   <script src="/deadlock.js?v=3" defer></script>
   <script src="/producer-consumer.js?v=1" defer></script>
-  <script src="/lab.js?v=19" defer></script>
+  <script src="/lab.js?v=20" defer></script>
   <script src="/seams.js?v=2" defer></script>
   <script src="/app.js?v=21" defer></script>
 </head>
@@ -272,7 +272,12 @@
           <div class="attempt-list" id="attempt-list"></div>
         </section>
 
-        <details class="panel records">
+        <details class="panel dashboard-details" id="recovery" hidden>
+          <summary>恢复实验<span>故障恢复 · 系统快照</span></summary>
+          <div class="lab-body"></div>
+        </details>
+
+        <details class="panel dashboard-details records">
           <summary>运行记录</summary>
           <div class="records-layout">
             <section class="disk-panel" aria-labelledby="disk-heading">

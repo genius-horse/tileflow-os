@@ -348,6 +348,7 @@ button:disabled { cursor: not-allowed; opacity: .5; }
   grid-template-areas:
     "preview system"
     "timeline tile"
+    "recovery recovery"
     "records records";
   align-items: stretch;
   gap: 14px;
@@ -688,10 +689,15 @@ progress::-moz-progress-bar { background: var(--accent); }
 .attempt-step[data-type='commit'] span { color: var(--green); }
 .attempt p { color: var(--red); overflow-wrap: anywhere; }
 
-.records { grid-area: records; padding-block: 0; }
-.records > summary {
+#recovery { grid-area: recovery; scroll-margin-top: 14px; }
+#recovery > summary span { margin-right: auto; color: var(--muted); font-weight: 400; font-size: 13px; }
+#recovery > .lab-body { margin: 0 0 15px; }
+.records { grid-area: records; }
+.dashboard-details { padding-block: 0; }
+.dashboard-details > summary {
   display: flex;
   align-items: center;
+  gap: 12px;
   justify-content: space-between;
   min-height: 47px;
   list-style: none;
@@ -699,9 +705,10 @@ progress::-moz-progress-bar { background: var(--accent); }
   font-size: 15px;
   font-weight: 700;
 }
-.records > summary::-webkit-details-marker { display: none; }
-.records > summary::after {
+.dashboard-details > summary::-webkit-details-marker { display: none; }
+.dashboard-details > summary::after {
   content: '';
+  flex: none;
   width: 8px;
   aspect-ratio: 1;
   margin-right: 3px;
@@ -709,7 +716,7 @@ progress::-moz-progress-bar { background: var(--accent); }
   border-width: 0 1px 1px 0;
   transform: translateY(-2px) rotate(45deg);
 }
-.records[open] > summary::after { transform: translateY(2px) rotate(225deg); }
+.dashboard-details[open] > summary::after { transform: translateY(2px) rotate(225deg); }
 .records-layout { display: grid; grid-template-columns: minmax(220px, .9fr) minmax(0, 2fr); gap: 20px; padding: 12px 0 15px; border-top: 1px solid var(--border); }
 .dashboard:has(#system[hidden]) .records-layout { grid-template-columns: minmax(0, 1fr); }
 .dashboard:has(#system[hidden]) .disk-panel { display: none; }
@@ -830,6 +837,7 @@ dialog::backdrop { background: #0a0b18bd; backdrop-filter: blur(3px); }
       "system"
       "timeline"
       "tile"
+      "recovery"
       "records";
   }
   .dashboard:has(#system[hidden]) { grid-template-areas: "preview" "timeline" "tile" "records"; }

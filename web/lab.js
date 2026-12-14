@@ -3,11 +3,13 @@
 window.TileFlowLab = (() => {
   const tabs = {
     disk: '磁盘与 inode', cache: 'LRU 缓存', paging: '页面置换算法', scheduling: '调度对比',
-    deadlock: '死锁检测与自动解除', recovery: '恢复实验', buffer: '生产者与消费者',
+    deadlock: '死锁检测与自动解除', buffer: '生产者与消费者',
   };
   const switcher = document.querySelector('.workspace-switch');
   const workspace = document.getElementById('workspace');
   const lab = document.getElementById('experiment-lab');
+  const recovery = document.getElementById('recovery');
+  const recoveryBody = recovery.querySelector('.lab-body');
   let state, body, selected;
   let diskPanel, deadlockPanel, bufferPanel, cachePanel, cacheSettings = {};
   let pagingPanel, pagingSettings = {};
@@ -125,6 +127,29 @@ window.TileFlowLab = (() => {
     });
     return details;
   }
+  function showRecovery(open) {
+    if (recovery.open !== open) recovery.open = open;
+    if (open === recoveryBody.hasChildNodes()) return;
+    if (!open) {
+      window.TileFlowControl?.releasePanels();
+      recoveryBody.replaceChildren();
+      return;
+    }
+    recoveryBody.replaceChildren(
+      window.TileFlowControl?.mount('recovery') || note('现场控制组件未加载，请刷新页面。'),
+      historicalRecord('恢复实验', '/experiments/recovery.json', recoveryView),
+    );
+  }
+  recovery.addEventListener('toggle', () => {
+    // Ignore queued toggle events after navigation or logout.
+    if (recovery.hidden || !lab.hidden || state?.user?.role !== 'admin') return;
+    showRecovery(recovery.open);
+    if (recovery.open && location.hash !== '#recovery') {
+      window.history.replaceState(null, '', '#recovery');
+    } else if (!recovery.open && location.hash === '#recovery') {
+      window.history.replaceState(null, '', '#overview');
+    }
+  });
   function render() {
     const choice = selected;
     clearVisuals();
@@ -157,10 +182,6 @@ window.TileFlowLab = (() => {
       if (choice === 'scheduling') panels = [
         window.TileFlowControl?.mount('scheduling', schedulingView) || note('现场控制组件未加载，请刷新页面。'),
       ];
-      if (choice === 'recovery') panels = [
-        window.TileFlowControl?.mount('recovery') || note('现场控制组件未加载，请刷新页面。'),
-        historicalRecord('恢复实验', '/experiments/recovery.json', recoveryView),
-      ];
       body.replaceChildren(...panels);
     } catch (error) {
       body.replaceChildren(note(error.message), button('重试', () => render()));
@@ -175,24 +196,32 @@ window.TileFlowLab = (() => {
   }
   function changeView() {
     if (!body || state?.user?.role !== 'admin') return;
+    if (location.hash === '#lab/recovery') window.history.replaceState(null, '', '#recovery');
     const tab = location.hash.match(/^#lab\/([a-z]+)$/)?.[1];
     const focused = Object.hasOwn(tabs, tab);
     switcher.children[0].setAttribute('aria-current', focused ? 'false' : 'page');
     switcher.children[1].setAttribute('aria-current', focused ? 'page' : 'false');
     if (focused) {
+      showRecovery(false);
       selected = tab;
       switcher.children[1].href = '#lab/' + tab;
       workspace.classList.add('lab-focused');
       lab.hidden = false;
       render();
-    } else if (!lab.hidden) {
-      hideLab();
+    } else {
+      if (!lab.hidden) hideLab();
+      const requested = location.hash === '#recovery';
+      showRecovery(requested);
+      if (requested) requestAnimationFrame(() => {
+        if (recovery.open && !recovery.hidden) recovery.scrollIntoView({ block: 'start' });
+      });
     }
     if (focused || location.hash === '#overview') window.scrollTo(0, 0);
   }
   window.addEventListener('hashchange', changeView);
   function init() {
     switcher.hidden = false;
+    recovery.hidden = false;
     switcher.children[1].href = '#lab/paging';
     const nav = controls(); nav.classList.add('lab-nav');
     for (const [key, label] of Object.entries(tabs)) {
@@ -215,6 +244,8 @@ window.TileFlowLab = (() => {
       diskPanel?.update(data);
     },
     reset() {
+      recovery.hidden = true;
+      showRecovery(false);
       hideLab();
       cacheSettings = {};
       pagingSettings = {};
